@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/main.dart';
 import 'package:chatbox/models/user.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
@@ -27,21 +28,35 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scope = AppScope.maybeOf(context);
+    final effectiveChatRepo = chatRepository ?? scope?.chatRepository ?? LocalChatRepository();
+    final effectiveAuthRepo = authRepository ?? scope?.authRepository ?? DefaultAuthRepository();
+    final effectiveLockService = appLockService ?? scope?.appLockService ?? DefaultAppLockService();
+
+    final activeUser = currentUser?.username;
+    if (activeUser != null && activeUser.isNotEmpty) {
+      effectiveChatRepo.startRelayListener(activeUser);
+      effectiveChatRepo.syncService.reconcile(currentUserId: activeUser);
+    }
+
     return InboxScreen(
       currentUser: currentUser,
-      authRepository: authRepository,
-      chatRepository: chatRepository,
+      authRepository: effectiveAuthRepo,
+      chatRepository: effectiveChatRepo,
       conversationRepository: conversationRepository,
       onOpenProfile: () {
         Navigator.of(context).push(
           MaterialPageRoute(
             builder: (context) => ProfileScreen(
               currentUser: currentUser,
-              authRepository: authRepository,
-              appLockService: appLockService,
-              realtimeService: chatRepository?.realtimeService,
-              notificationService: chatRepository?.notificationService,
-              loveConnectionService: chatRepository?.loveConnectionService,
+              authRepository: effectiveAuthRepo,
+              appLockService: effectiveLockService,
+              realtimeService: effectiveChatRepo.realtimeService,
+              notificationService: effectiveChatRepo.notificationService,
+              loveConnectionService: effectiveChatRepo.loveConnectionService,
+              conversationSharingService:
+                  effectiveChatRepo.conversationSharingService,
+              chatRepository: effectiveChatRepo,
             ),
             settings: const RouteSettings(name: '/profile'),
           ),

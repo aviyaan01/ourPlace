@@ -28,6 +28,9 @@ class LocalDatabase {
 
   AppDatabase? _db;
 
+  /// Cache of active logged-in user to resolve queries when callers omit currentUserId
+  String? activeUsername;
+
   /// Internal getter for the Drift database instance
   AppDatabase get db {
     if (_db == null) {
@@ -126,81 +129,186 @@ class LocalDatabase {
   }
 
 
-  /// Retrieve all messages for a partner, newest first (matching reverse list)
-  Future<List<ChatMessage>> getMessagesForPartner(
-    String partnerId, {
-    String currentUserId = 'current_user',
-  }) async {
-    final query = db.select(db.messages)
-      ..where((tbl) =>
-          (tbl.senderId.equals(partnerId) &
-              tbl.recipientId.equals(currentUserId)) |
-          (tbl.senderId.equals(currentUserId) &
-              tbl.recipientId.equals(partnerId)))
-      ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
+  /// Construct expression that matches messages belonging to this 1-on-1 thread
+  /// between [partnerId] and the current user ([currentUserId] or [activeUsername]).
+  Expression<bool> _conversationFilter(
+    $MessagesTable tbl,
+    String partnerId,
+    String currentUserId,
+  ) {
+    final effectiveCurrent = (currentUserId.isNotEmpty && currentUserId != 'current_user')
+        ? currentUserId
+        : (activeUsername ?? currentUserId);
 
-    final rows = await query.get();
-    return rows.map(_rowToMessage).toList();
+    final cleanPartner = partnerId.replaceAll('@', '');
+    final lowerPartner = cleanPartner.toLowerCase();
+    final atPartner = '@$cleanPartner';
+    final atLowerPartner = '@$lowerPartner';
+
+    final cleanCurrent = effectiveCurrent.replaceAll('@', '');
+    final lowerCurrent = cleanCurrent.toLowerCase();
+    final atCurrent = '@$cleanCurrent';
+    final atLowerCurrent = '@$lowerCurrent';
+
+    final partnerAliases = {
+      partnerId,
+      partnerId.toLowerCase(),
+      cleanPartner,
+      lowerPartner,
+      atPartner,
+      atLowerPartner,
+    };
+    final currentAliases = {
+      effectiveCurrent,
+      effectiveCurrent.toLowerCase(),
+      cleanCurrent,
+      lowerCurrent,
+      atCurrent,
+      atLowerCurrent,
+      'current_user',
+      '@current_user',
+      ?activeUsername,
+      if (activeUsername != null) activeUsername!.toLowerCase(),
+      if (activeUsername != null && activeUsername!.startsWith('@'))
+        activeUsername!.substring(1).toLowerCase(),
+      if (activeUsername != null && !activeUsername!.startsWith('@'))
+        '@${activeUsername!.toLowerCase()}',
+    };
+
+    Expression<bool>? partnerInvolved;
+    for (final p in partnerAliases) {
+      final exp = tbl.senderId.equals(p) | tbl.recipientId.equals(p);
+      partnerInvolved = partnerInvolved == null ? exp : (partnerInvolved | exp);
+    }
+
+    Expression<bool>? currentInvolved;
+    for (final c in currentAliases) {
+      final exp = tbl.senderId.equals(c) | tbl.recipientId.equals(c);
+      currentInvolved = currentInvolved == null ? exp : (currentInvolved | exp);
+    }
+
+    return (partnerInvolved ?? const Constant(true)) &
+        (currentInvolved ?? const Constant(true));
   }
 
-  /// Retrieve messages with pagination
-  Future<List<ChatMessage>> getMessagesForPartnerPaginated(
+  /// Retrieve messages for a partner, newest first (matching reverse list).
+  /// Paginated with default page size of 50.
+  /// Accounts for direct 1-on-1 messages as well as imported shared conversations.
+  Future<List<ChatMessage>> getMessagesForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
-    required int offset,
-    required int limit,
+    required String currentUserId,
+    int limit = 50,
+    int offset = 0,
   }) async {
+    final clean = partnerId.replaceAll('@', '');
+    final lowerClean = clean.toLowerCase();
+    final atPartner = '@$clean';
+    final atLower = '@$lowerClean';
+    final partnerAliases = {partnerId, partnerId.toLowerCase(), clean, lowerClean, atPartner, atLower};
+
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          (tbl.senderId.equals(partnerId) &
-              tbl.recipientId.equals(currentUserId)) |
-          (tbl.senderId.equals(currentUserId) &
-              tbl.recipientId.equals(partnerId)))
+      ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId))
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
       ..limit(limit, offset: offset);
 
-    final rows = await query.get();
+    var rows = await query.get();
+    if (rows.isEmpty && offset == 0) {
+      // Fallback for imported shared conversations where current user wasn't an original participant
+      final fallbackQuery = db.select(db.messages)
+        ..where((tbl) =>
+            tbl.senderId.isIn(partnerAliases) |
+            tbl.recipientId.isIn(partnerAliases))
+        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
+        ..limit(limit, offset: offset);
+      rows = await fallbackQuery.get();
+    }
     return rows.map(_rowToMessage).toList();
   }
 
-  /// Retrieve distinct usernames of all partners that have exchanged messages
-  Future<List<String>> getDistinctChatPartners({
-    String currentUserId = 'current_user',
+  /// Retrieve messages with pagination, accounting for direct and imported conversations
+  Future<List<ChatMessage>> getMessagesForPartnerPaginated(
+    String partnerId, {
+    required String currentUserId,
+    required int offset,
+    required int limit,
   }) async {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          tbl.senderId.equals(currentUserId) |
-          tbl.recipientId.equals(currentUserId) |
-          tbl.senderId.equals('current_user') |
-          tbl.recipientId.equals('current_user'))
+      ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId))
+      ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
+      ..limit(limit, offset: offset);
+
+    var rows = await query.get();
+    if (rows.isEmpty && offset == 0) {
+      final fallbackQuery = db.select(db.messages)
+        ..where((tbl) =>
+            tbl.senderId.equals(partnerId) |
+            tbl.recipientId.equals(partnerId) |
+            tbl.senderId.equals(clean) |
+            tbl.recipientId.equals(clean) |
+            tbl.senderId.equals(atPartner) |
+            tbl.recipientId.equals(atPartner))
+        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
+        ..limit(limit, offset: offset);
+      rows = await fallbackQuery.get();
+    }
+    return rows.map(_rowToMessage).toList();
+  }
+
+  /// Retrieve distinct usernames of all partners that have exchanged messages (direct or imported)
+  Future<List<String>> getDistinctChatPartners({
+    required String currentUserId,
+  }) async {
+    final effectiveCurrent = (currentUserId.isNotEmpty && currentUserId != 'current_user')
+        ? currentUserId
+        : (activeUsername ?? currentUserId);
+    final cleanCurrent = effectiveCurrent.startsWith('@')
+        ? effectiveCurrent.substring(1)
+        : effectiveCurrent;
+    final atCurrent = '@$cleanCurrent';
+    final currentAliases = {
+      effectiveCurrent,
+      cleanCurrent,
+      atCurrent,
+      'current_user',
+      ?activeUsername,
+      if (activeUsername != null && activeUsername!.startsWith('@'))
+        activeUsername!.substring(1),
+      if (activeUsername != null && !activeUsername!.startsWith('@'))
+        '@${activeUsername!}',
+    };
+
+    final query = db.select(db.messages)
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
 
     final rows = await query.get();
     final Set<String> partners = {};
     for (final row in rows) {
-      if (row.senderId != currentUserId && row.senderId != 'current_user') {
-        partners.add(row.senderId);
+      final s = row.senderId;
+      final r = row.recipientId;
+
+      if (!currentAliases.contains(s) && s.isNotEmpty) {
+        partners.add(s);
       }
-      if (row.recipientId != currentUserId && row.recipientId != 'current_user') {
-        partners.add(row.recipientId);
+      if (!currentAliases.contains(r) && r.isNotEmpty) {
+        partners.add(r);
       }
     }
     return partners.toList();
   }
 
-  /// Retrieve the single latest message for a partner
+  /// Retrieve the single latest message for a partner (direct or imported)
   Future<ChatMessage?> getLatestMessageForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          (tbl.senderId.equals(partnerId) &
-              (tbl.recipientId.equals(currentUserId) |
-                  tbl.recipientId.equals('current_user'))) |
-          ((tbl.senderId.equals(currentUserId) |
-                  tbl.senderId.equals('current_user')) &
-              tbl.recipientId.equals(partnerId)))
+      ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId))
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
       ..limit(1);
 
@@ -208,57 +316,110 @@ class LocalDatabase {
     if (rows.isNotEmpty) {
       return _rowToMessage(rows.first);
     }
+
+    // Fallback for imported shared conversations
+    final fallbackQuery = db.select(db.messages)
+      ..where((tbl) =>
+          tbl.senderId.equals(partnerId) |
+          tbl.recipientId.equals(partnerId) |
+          tbl.senderId.equals(clean) |
+          tbl.recipientId.equals(clean) |
+          tbl.senderId.equals(atPartner) |
+          tbl.recipientId.equals(atPartner))
+      ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
+      ..limit(1);
+
+    final fallbackRows = await fallbackQuery.get();
+    if (fallbackRows.isNotEmpty) {
+      return _rowToMessage(fallbackRows.first);
+    }
     return null;
   }
 
   /// Get the number of unread incoming messages from a partner
   Future<int> getUnreadCountForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+    final partnerAliases = {partnerId, clean, atPartner};
+
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          tbl.senderId.equals(partnerId) &
-          (tbl.recipientId.equals(currentUserId) |
-              tbl.recipientId.equals('current_user')) &
-          tbl.status.equals(MessageStatus.read.name).not());
+      ..where((tbl) {
+        Expression<bool>? senderMatches;
+        for (final p in partnerAliases) {
+          final exp = tbl.senderId.equals(p);
+          senderMatches = senderMatches == null ? exp : (senderMatches | exp);
+        }
+        return _conversationFilter(tbl, partnerId, currentUserId) &
+            (senderMatches ?? const Constant(true)) &
+            tbl.status.equals(MessageStatus.read.name).not();
+      });
 
     final rows = await query.get();
     return rows.length;
   }
 
-  /// Reactive stream of messages for a partner (updates UI automatically)
+  /// Reactive stream of messages for a partner (direct or imported)
   Stream<List<ChatMessage>> watchMessagesForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          (tbl.senderId.equals(partnerId) &
-              tbl.recipientId.equals(currentUserId)) |
-          (tbl.senderId.equals(currentUserId) &
-              tbl.recipientId.equals(partnerId)))
+      ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId))
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
 
-    return query.watch().map((rows) => rows.map(_rowToMessage).toList());
+    return query.watch().asyncMap((rows) async {
+      if (rows.isNotEmpty) {
+        return rows.map(_rowToMessage).toList();
+      }
+      final fallbackQuery = db.select(db.messages)
+        ..where((tbl) =>
+            tbl.senderId.equals(partnerId) |
+            tbl.recipientId.equals(partnerId) |
+            tbl.senderId.equals(clean) |
+            tbl.recipientId.equals(clean) |
+            tbl.senderId.equals(atPartner) |
+            tbl.recipientId.equals(atPartner))
+        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
+      final fallbackRows = await fallbackQuery.get();
+      return fallbackRows.map(_rowToMessage).toList();
+    });
   }
 
-  /// Search messages by content
+  /// Search messages by content (direct or imported)
   Future<List<ChatMessage>> searchMessages({
     required String partnerId,
     required String query,
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
     final q = db.select(db.messages)
       ..where((tbl) =>
-          ((tbl.senderId.equals(partnerId) &
-                  tbl.recipientId.equals(currentUserId)) |
-              (tbl.senderId.equals(currentUserId) &
-                  tbl.recipientId.equals(partnerId))) &
+          _conversationFilter(tbl, partnerId, currentUserId) &
           tbl.messageText.contains(query))
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
 
-    final rows = await q.get();
+    var rows = await q.get();
+    if (rows.isEmpty) {
+      final fallbackQ = db.select(db.messages)
+        ..where((tbl) =>
+            (tbl.senderId.equals(partnerId) |
+                tbl.recipientId.equals(partnerId) |
+                tbl.senderId.equals(clean) |
+                tbl.recipientId.equals(clean) |
+                tbl.senderId.equals(atPartner) |
+                tbl.recipientId.equals(atPartner)) &
+            tbl.messageText.contains(query))
+        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
+      rows = await fallbackQ.get();
+    }
     return rows.map(_rowToMessage).toList();
   }
 
@@ -309,18 +470,50 @@ class LocalDatabase {
   /// Retrieve all unsent / failed messages pending offline transmission
   Future<List<ChatMessage>> getUnsentMessages({
     String? partnerId,
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
+    final effectiveCurrent = (currentUserId.isNotEmpty && currentUserId != 'current_user')
+        ? currentUserId
+        : (activeUsername ?? currentUserId);
+    final cleanCurrent = effectiveCurrent.startsWith('@')
+        ? effectiveCurrent.substring(1)
+        : effectiveCurrent;
+    final atCurrent = '@$cleanCurrent';
+    final currentAliases = {
+      effectiveCurrent,
+      cleanCurrent,
+      atCurrent,
+      'current_user',
+      ?activeUsername,
+      if (activeUsername != null && activeUsername!.startsWith('@'))
+        activeUsername!.substring(1),
+      if (activeUsername != null && !activeUsername!.startsWith('@'))
+        '@${activeUsername!}',
+    };
+
     final query = db.select(db.messages)
       ..where((tbl) {
-        final senderCheck = tbl.senderId.equals(currentUserId) |
-            tbl.senderId.equals('current_user');
+        Expression<bool>? senderCheck;
+        for (final c in currentAliases) {
+          final exp = tbl.senderId.equals(c);
+          senderCheck = senderCheck == null ? exp : (senderCheck | exp);
+        }
         final statusCheck = tbl.status.equals(MessageStatus.sending.name) |
             tbl.status.equals(MessageStatus.failed.name);
         if (partnerId != null && partnerId.isNotEmpty) {
-          return senderCheck & statusCheck & tbl.recipientId.equals(partnerId);
+          final cleanPartner = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+          final atPartner = '@$cleanPartner';
+          final partnerAliases = {partnerId, cleanPartner, atPartner};
+          Expression<bool>? recipientCheck;
+          for (final p in partnerAliases) {
+            final exp = tbl.recipientId.equals(p);
+            recipientCheck = recipientCheck == null ? exp : (recipientCheck | exp);
+          }
+          return (senderCheck ?? const Constant(true)) &
+              statusCheck &
+              (recipientCheck ?? const Constant(true));
         }
-        return senderCheck & statusCheck;
+        return (senderCheck ?? const Constant(true)) & statusCheck;
       })
       ..orderBy([(tbl) => OrderingTerm.asc(tbl.timestamp)]);
 
@@ -331,47 +524,73 @@ class LocalDatabase {
   /// Mark all unread incoming messages from partner as read (Phase 12)
   Future<int> markConversationAsRead(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
     final count = await (db.update(db.messages)
           ..where((tbl) =>
-              tbl.senderId.equals(partnerId) &
-              (tbl.recipientId.equals(currentUserId) |
-                  tbl.recipientId.equals('current_user')) &
+              (tbl.senderId.equals(partnerId) |
+                  tbl.senderId.equals(clean) |
+                  tbl.senderId.equals(atPartner)) &
               tbl.status.equals(MessageStatus.read.name).not()))
         .write(MessagesCompanion(status: Value(MessageStatus.read.name)));
     return count;
   }
 
-  /// Clear all messages for a partner
+  /// Clear all messages for a partner (direct or imported)
   Future<void> clearMessagesForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
-    await (db.delete(db.messages)
-          ..where((tbl) =>
-              (tbl.senderId.equals(partnerId) &
-                  tbl.recipientId.equals(currentUserId)) |
-              (tbl.senderId.equals(currentUserId) &
-                  tbl.recipientId.equals(partnerId))))
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+
+    final count = await (db.delete(db.messages)
+          ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId)))
         .go();
+    if (count == 0) {
+      await (db.delete(db.messages)
+            ..where((tbl) =>
+                tbl.senderId.equals(partnerId) |
+                tbl.recipientId.equals(partnerId) |
+                tbl.senderId.equals(clean) |
+                tbl.recipientId.equals(clean) |
+                tbl.senderId.equals(atPartner) |
+                tbl.recipientId.equals(atPartner)))
+          .go();
+    }
   }
 
-  /// Get total message count for a partner
+  /// Get total message count for a partner (direct or imported)
   Future<int> getMessageCountForPartner(
     String partnerId, {
-    String currentUserId = 'current_user',
+    required String currentUserId,
   }) async {
     final countExp = db.messages.id.count();
     final query = db.selectOnly(db.messages)
       ..addColumns([countExp])
-      ..where((db.messages.senderId.equals(partnerId) &
-              db.messages.recipientId.equals(currentUserId)) |
-          (db.messages.senderId.equals(currentUserId) &
-              db.messages.recipientId.equals(partnerId)));
+      ..where(_conversationFilter(db.messages, partnerId, currentUserId));
 
     final result = await query.map((row) => row.read(countExp)).getSingle();
-    return result ?? 0;
+    final count = result ?? 0;
+    if (count > 0) return count;
+
+    // Fallback for imported shared conversations
+    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+    final atPartner = '@$clean';
+    final fallbackQuery = db.selectOnly(db.messages)
+      ..addColumns([countExp])
+      ..where(db.messages.senderId.equals(partnerId) |
+          db.messages.recipientId.equals(partnerId) |
+          db.messages.senderId.equals(clean) |
+          db.messages.recipientId.equals(clean) |
+          db.messages.senderId.equals(atPartner) |
+          db.messages.recipientId.equals(atPartner));
+
+    final fallbackResult = await fallbackQuery.map((row) => row.read(countExp)).getSingle();
+    return fallbackResult ?? 0;
   }
 
   // ==================== USER ACCOUNT CONVERSIONS & CRUD ====================
@@ -695,18 +914,16 @@ class LocalDatabase {
   }
 
   /// Query all media messages exchanged with a specific partner for the Shared Memory Gallery
-  Future<List<ChatMessage>> getSharedMediaMessages(String partnerUsername) async {
-    final clean = partnerUsername.startsWith('@')
-        ? partnerUsername.substring(1)
-        : partnerUsername;
+  Future<List<ChatMessage>> getSharedMediaMessages(
+    String partnerUsername, {
+    String? currentUserId,
+  }) async {
+    final effectiveCurrent = (currentUserId != null && currentUserId.isNotEmpty && currentUserId != 'current_user')
+        ? currentUserId
+        : (activeUsername ?? currentUserId ?? 'current_user');
     final query = db.select(db.messages)
       ..where((tbl) =>
-          (tbl.senderId.equals(clean) |
-              tbl.senderId.equals('@$clean') |
-              tbl.recipientId.equals(clean) |
-              tbl.recipientId.equals('@$clean') |
-              tbl.senderId.equals('current_user') |
-              tbl.recipientId.equals('current_user')) &
+          _conversationFilter(tbl, partnerUsername, effectiveCurrent) &
           tbl.mediaData.isNotNull())
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
     final rows = await query.get();

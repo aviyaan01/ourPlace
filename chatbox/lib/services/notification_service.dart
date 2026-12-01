@@ -3,11 +3,100 @@ import 'package:chatbox/core/config/app_environment.dart';
 import 'package:chatbox/models/notification_settings.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' hide NotificationSettings;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   // Silent data-only push wake-up signal: the background message triggers
-  // local reconciliation when the user returns or via background sync.
+  // local reconciliation when the user returns and an OS-level notification tray alert.
+  try {
+    final localNotifications = FlutterLocalNotificationsPlugin();
+
+    const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const darwinSettings = DarwinInitializationSettings();
+    const initSettings = InitializationSettings(
+      android: androidSettings,
+      iOS: darwinSettings,
+      macOS: darwinSettings,
+    );
+
+    await localNotifications.initialize(settings: initSettings);
+
+    final androidPlugin = localNotifications
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      const channel = AndroidNotificationChannel(
+        'nest_messages',
+        'Private Messages',
+        description: 'End-to-end encrypted private message notifications',
+        importance: Importance.high,
+      );
+      await androidPlugin.createNotificationChannel(channel);
+    }
+
+    String title = 'Nest';
+    String body = 'New private message received';
+
+    if (message.notification != null) {
+      title = message.notification!.title ?? title;
+      body = message.notification!.body ?? body;
+    } else if (message.data.isNotEmpty) {
+      if (message.data['type'] == 'wakeup') {
+        final sender = message.data['senderId'] as String?;
+        title = 'Nest';
+        body = (sender != null && sender.isNotEmpty)
+            ? 'New message from $sender'
+            : 'New private message received';
+      } else if (message.data['title'] != null) {
+        title = message.data['title'] as String;
+        body = message.data['body'] as String? ?? body;
+      }
+    }
+
+    final payload = message.data['conversationId'] as String? ??
+        message.data['senderId'] as String?;
+
+    const androidDetails = AndroidNotificationDetails(
+      'nest_messages',
+      'Private Messages',
+      channelDescription: 'End-to-end encrypted private message notifications',
+      importance: Importance.high,
+      priority: Priority.high,
+      icon: '@mipmap/ic_launcher',
+    );
+
+    const darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+
+    const details = NotificationDetails(
+      android: androidDetails,
+      iOS: darwinDetails,
+      macOS: darwinDetails,
+    );
+
+    final notificationId = message.messageId != null
+        ? message.messageId.hashCode
+        : DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    await localNotifications.show(
+      id: notificationId,
+      title: title,
+      body: body,
+      notificationDetails: details,
+      payload: payload,
+    );
+  } catch (e) {
+    debugPrint('Background notification tray alert error: $e');
+  }
+}
+
+/// Public alias for [_firebaseMessagingBackgroundHandler] to support direct testing
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await _firebaseMessagingBackgroundHandler(message);
 }
 
 /// Abstract contract for privacy-first push notifications and wake-up signals (Phase 14)
@@ -66,6 +155,8 @@ class DefaultNotificationService implements NotificationService {
   NotificationSettings _settings = const NotificationSettings();
   String? _deviceToken = 'mock_fcm_token_nest';
   String? _pendingRoute;
+  final FlutterLocalNotificationsPlugin _localNotifications =
+      FlutterLocalNotificationsPlugin();
   final StreamController<String> _tappedController =
       StreamController<String>.broadcast();
   final StreamController<Map<String, dynamic>> _displayedController =
@@ -83,6 +174,44 @@ class DefaultNotificationService implements NotificationService {
 
   @override
   Future<void> initialize() async {
+    try {
+      const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const darwinSettings = DarwinInitializationSettings();
+      const initSettings = InitializationSettings(
+        android: androidSettings,
+        iOS: darwinSettings,
+        macOS: darwinSettings,
+      );
+
+      await _localNotifications.initialize(
+        settings: initSettings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          final payload = response.payload;
+          if (payload != null && payload.isNotEmpty) {
+            simulateNotificationTap(payload);
+          }
+        },
+      );
+
+      // Create Android Notification Channel before any alerts are shown
+      final androidPlugin = _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (androidPlugin != null) {
+        const channel = AndroidNotificationChannel(
+          'nest_messages',
+          'Private Messages',
+          description: 'End-to-end encrypted private message notifications',
+          importance: Importance.high,
+        );
+        await androidPlugin.createNotificationChannel(channel);
+
+        // Request POST_NOTIFICATIONS permission on Android 13+ (API 33+)
+        await androidPlugin.requestNotificationsPermission();
+      }
+    } catch (e) {
+      debugPrint('DefaultNotificationService: local notifications init error: $e');
+    }
+
     if (AppEnvironment.isProduction) {
       try {
         final messaging = FirebaseMessaging.instance;
@@ -97,17 +226,21 @@ class DefaultNotificationService implements NotificationService {
         }
         FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
         FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-          if (message.data['type'] == 'wakeup') {
-            final sender = message.data['senderId'] as String? ?? 'Partner';
-            showLocalAlert(
-              title: 'New Message',
-              body: 'Encrypted message from $sender',
-              conversationId: sender,
-            );
+          try {
+            if (message.data['type'] == 'wakeup') {
+              final sender = message.data['senderId'] as String? ?? 'Partner';
+              showLocalAlert(
+                title: 'New Message',
+                body: 'Encrypted message from $sender',
+                conversationId: sender,
+              );
+            }
+          } catch (e) {
+            debugPrint('FirebaseMessaging onMessage error: $e');
           }
         });
       } catch (e) {
-        debugPrint('DefaultNotificationService: initialize error: $e');
+        debugPrint('DefaultNotificationService: Firebase messaging init error: $e');
       }
     }
   }
@@ -131,11 +264,15 @@ class DefaultNotificationService implements NotificationService {
     required String body,
     String? payload,
   }) async {
-    await showLocalAlert(
-      title: title,
-      body: body,
-      conversationId: payload,
-    );
+    try {
+      await showLocalAlert(
+        title: title,
+        body: body,
+        conversationId: payload,
+      );
+    } catch (e) {
+      debugPrint('DefaultNotificationService: showNotification error (handled safely): $e');
+    }
   }
 
   @override
@@ -145,23 +282,62 @@ class DefaultNotificationService implements NotificationService {
     String? conversationId,
     bool? isDiscreet,
   }) async {
-    if (!_settings.enabled) return;
+    try {
+      if (!_settings.enabled) return;
 
-    final discreet = isDiscreet ?? _settings.hidePreviewOnLockScreen;
-    final displayTitle = discreet ? 'Nest' : title;
-    final displayBody = discreet ? 'New private message received' : body;
+      final discreet = isDiscreet ?? _settings.hidePreviewOnLockScreen;
+      // In Discreet Mode, never expose plaintext message content or sender identities
+      final displayTitle = (discreet || _settings.hideSenderIdentity) ? 'Nest' : title;
+      final displayBody = discreet ? 'New private message received' : body;
 
-    final alertData = {
-      'title': displayTitle,
-      'body': displayBody,
-      'conversationId': conversationId,
-      'isDiscreet': discreet,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    };
+      final alertData = {
+        'title': displayTitle,
+        'body': displayBody,
+        'conversationId': conversationId,
+        'isDiscreet': discreet,
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+      };
 
-    displayedAlerts.add(alertData);
-    if (!_displayedController.isClosed) {
-      _displayedController.add(alertData);
+      displayedAlerts.add(alertData);
+      if (!_displayedController.isClosed) {
+        _displayedController.add(alertData);
+      }
+
+      if (AppEnvironment.isProduction) {
+        try {
+          const androidDetails = AndroidNotificationDetails(
+            'nest_messages',
+            'Private Messages',
+            channelDescription: 'End-to-end encrypted private message notifications',
+            importance: Importance.high,
+            priority: Priority.high,
+            icon: '@mipmap/ic_launcher',
+          );
+          const darwinDetails = DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: true,
+          );
+          const details = NotificationDetails(
+            android: androidDetails,
+            iOS: darwinDetails,
+            macOS: darwinDetails,
+          );
+
+          final notifId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          await _localNotifications.show(
+            id: notifId,
+            title: displayTitle,
+            body: displayBody,
+            notificationDetails: details,
+            payload: conversationId,
+          );
+        } catch (e) {
+          debugPrint('DefaultNotificationService: local notification show error (handled safely): $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('DefaultNotificationService: showLocalAlert outer error (handled safely): $e');
     }
   }
 
