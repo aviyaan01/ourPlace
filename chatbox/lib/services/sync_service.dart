@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
 import 'package:chatbox/database/local_database.dart';
-import 'package:chatbox/models/encrypted_payload.dart';
+import 'package:chatbox/core/errors/app_exception.dart';
 import 'package:chatbox/models/ephemeral_relay_envelope.dart';
 import 'package:chatbox/models/love_note.dart';
 import 'package:chatbox/models/media_attachment.dart';
@@ -84,6 +84,12 @@ class DefaultSyncService implements SyncService {
   bool _isOnline = true;
   final Map<String, int> _decryptFailures = {};
 
+  /// Envelope IDs currently being processed. The /relays value listener, the
+  /// /inbox child listener and manual reconcile can all surface the same
+  /// envelope at once; without this guard each copy is decrypted, counted as a
+  /// failure on races, and eventually quarantined.
+  final Set<String> _inFlightEnvelopes = {};
+
   DefaultSyncService({
     LocalDatabase? database,
     ChatService? chatService,
@@ -158,6 +164,9 @@ class DefaultSyncService implements SyncService {
             if (event.snapshot.value is Map) {
               final map = Map<String, dynamic>.from(event.snapshot.value as Map);
               map['_pushId'] = event.snapshot.key;
+              map['recipient_id'] ??= normUserId;
+              // Only senderUsername is verified by the RTDB rules.
+              map['sender_id'] = map['senderUsername'];
               final envelope = EphemeralRelayEnvelope.fromJson(map);
               await _processSingleEnvelope(envelope, currentUserId: normUserId, rtdbRef: event.snapshot.ref);
             }
@@ -179,33 +188,39 @@ class DefaultSyncService implements SyncService {
   }
 
   Future<String?> _resolveRecipientPublicKey(String username) async {
-    final account = await _database.getAccountByUsername(username);
-    if (account?.publicIdentityKey != null && account!.publicIdentityKey!.isNotEmpty) {
-      return account.publicIdentityKey;
+    // 1. Own accounts registered on this device
+    final localAccount = await _database.getAccountByUsername(username);
+    if (localAccount?.publicIdentityKey != null &&
+        localAccount!.publicIdentityKey!.isNotEmpty) {
+      return localAccount.publicIdentityKey;
     }
 
+    // 2. Global directory. Preferred over the Love Connection copy because only
+    //    the account owner can write it (enforced by RTDB rules), whereas the
+    //    Love Connection key arrived in an unauthenticated relay payload and may
+    //    be stale after the partner changes device.
+    try {
+      final profile = await DefaultUserDirectoryService().lookupProfile(username);
+      if (profile != null && profile.publicIdentityKey.isNotEmpty) {
+        return profile.publicIdentityKey;
+      }
+    } catch (_) {}
+
+    // 3. Fallback: key captured during the Love Connection handshake
     try {
       final loveConn = await _loveConnectionService?.getLoveConnection();
       if (loveConn != null &&
           loveConn.partnerPublicKey != null &&
-          loveConn.partnerPublicKey!.isNotEmpty) {
-        final normPartner = HashUtils.normalizeUsername(loveConn.partnerUsername);
-        final normRecipient = HashUtils.normalizeUsername(username);
-        if (normPartner == normRecipient) {
-          return loveConn.partnerPublicKey;
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final profile = await DefaultUserDirectoryService().lookupProfile(username);
-      if (profile?.publicIdentityKey != null && profile!.publicIdentityKey.isNotEmpty) {
-        return profile.publicIdentityKey;
+          loveConn.partnerPublicKey!.isNotEmpty &&
+          HashUtils.normalizeUsername(loveConn.partnerUsername) ==
+              HashUtils.normalizeUsername(username)) {
+        return loveConn.partnerPublicKey;
       }
     } catch (_) {}
 
     return null;
   }
+
 
   @override
   bool get isOnline => _isOnline;
@@ -245,7 +260,12 @@ class DefaultSyncService implements SyncService {
       final enc = _encryptionService;
       if (enc != null) {
         final recipientKey = await _resolveRecipientPublicKey(message.recipientId);
-        if (recipientKey != null && recipientKey.isNotEmpty) {
+        // Fail closed: never fall back to transmitting plaintext.
+        if (recipientKey == null || recipientKey.isEmpty) {
+          await _database.updateMessageStatus(message.id, MessageStatus.failed);
+          return false;
+        }
+        {
           final String payload;
           if (message.mediaAttachment != null) {
             payload = jsonEncode({
@@ -275,13 +295,34 @@ class DefaultSyncService implements SyncService {
     required String currentUserId,
     DatabaseReference? rtdbRef,
   }) async {
+    if (!_inFlightEnvelopes.add(envelope.id)) return null;
+    try {
+      return await _processSingleEnvelopeUnguarded(
+        envelope,
+        currentUserId: currentUserId,
+        rtdbRef: rtdbRef,
+      );
+    } finally {
+      _inFlightEnvelopes.remove(envelope.id);
+    }
+  }
+
+  Future<ChatMessage?> _processSingleEnvelopeUnguarded(
+    EphemeralRelayEnvelope envelope, {
+    required String currentUserId,
+    DatabaseReference? rtdbRef,
+  }) async {
     Future<void> ackEnvelope() async {
       if (rtdbRef != null) {
         try {
           await rtdbRef.remove();
         } catch (_) {}
       }
-      await _chatService.acknowledgeAndPurge(envelope.id, recipientId: currentUserId);
+      await _chatService.acknowledgeAndPurge(
+        envelope.id,
+        recipientId: currentUserId,
+        pushId: envelope.pushId,
+      );
     }
 
     // 1. Control / signal envelopes handled FIRST
@@ -361,10 +402,11 @@ class DefaultSyncService implements SyncService {
     }
 
     // 2. Standard incoming message
+    final recipient = envelope.recipientId.isNotEmpty ? envelope.recipientId : currentUserId;
     final raw = ChatMessage(
       id: envelope.id,
       senderId: HashUtils.normalizeUsername(envelope.senderId),
-      recipientId: HashUtils.normalizeUsername(envelope.recipientId),
+      recipientId: HashUtils.normalizeUsername(recipient),
       text: envelope.ciphertextPayload,
       timestamp: envelope.timestamp,
       status: MessageStatus.delivered,
@@ -381,11 +423,14 @@ class DefaultSyncService implements SyncService {
         if (senderKey.isEmpty) {
           senderKey = (await _resolveRecipientPublicKey(raw.senderId)) ?? '';
         }
+        // No fallback to the key embedded in the payload: whoever wrote the
+        // payload chose that key, so trusting it would let anyone send
+        // messages that appear to come from a user whose key we lack.
         if (senderKey.isEmpty) {
-          try {
-            final ep = EncryptedPayload.deserialize(raw.text);
-            senderKey = ep.senderPublicKey;
-          } catch (_) {}
+          throw SecurityException(
+            'No verified public key for ${raw.senderId}',
+            code: 'MISSING_SENDER_KEY',
+          );
         }
         final cleartext = await enc.decryptPayload(raw.text, senderKey);
         debugPrint('DECRYPT: messageId=${envelope.id}, status=success, sender=${raw.senderId}');
@@ -400,7 +445,14 @@ class DefaultSyncService implements SyncService {
             final storage = _mediaStorageService;
             if (att.remoteUrl != null && relay != null) {
               try {
-                final blob = await relay.downloadEncryptedBlob(att.remoteUrl!);
+                List<int> blob = await relay.downloadEncryptedBlob(att.remoteUrl!);
+                final keyField = att.encryptedMediaKey;
+                if (keyField != null && keyField.startsWith(kInlineMediaKeyPrefix)) {
+                  blob = await decryptInlineKeyedMedia(
+                    ciphertextBytes: blob,
+                    attachment: att,
+                  );
+                }
                 if (storage != null) {
                   final localPath = await storage.saveToSandbox(
                     fileName: att.fileName,
@@ -408,9 +460,12 @@ class DefaultSyncService implements SyncService {
                     type: att.type,
                   );
                   att = att.copyWith(localPath: localPath);
+                  // Only purge the remote copy once it is safely stored locally.
+                  await relay.purgeEncryptedBlob(att.remoteUrl!);
                 }
-                await relay.purgeEncryptedBlob(att.remoteUrl!);
-              } catch (_) {}
+              } catch (e) {
+                debugPrint('SyncService: media download/decrypt failed for ${envelope.id}: $e');
+              }
             }
 
             decryptedMessage = raw.copyWith(

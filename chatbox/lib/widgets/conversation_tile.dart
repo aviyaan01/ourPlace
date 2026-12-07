@@ -6,12 +6,16 @@ import 'package:chatbox/models/message.dart';
 class ConversationTile extends StatelessWidget {
   final Conversation conversation;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDelete;
   final String currentUserId;
 
   const ConversationTile({
     super.key,
     required this.conversation,
     required this.onTap,
+    this.onLongPress,
+    this.onDelete,
     this.currentUserId = 'current_user',
   });
 
@@ -50,6 +54,7 @@ class ConversationTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress ?? onDelete,
           borderRadius: BorderRadius.circular(20),
           child: Ink(
             decoration: BoxDecoration(
@@ -188,6 +193,44 @@ class ConversationTile extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (onDelete != null) ...[
+                  const SizedBox(width: 4),
+                  PopupMenuButton<String>(
+                    icon: const Icon(
+                      Icons.more_vert,
+                      color: Colors.white54,
+                      size: 20,
+                    ),
+                    tooltip: 'Chat options',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    color: const Color(0xFF282828),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: const BorderSide(color: Color(0xFF444444), width: 0.8),
+                    ),
+                    onSelected: (value) {
+                      if (value == 'delete') {
+                        onDelete?.call();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem<String>(
+                        value: 'delete',
+                        child: Row(
+                          children: [
+                            Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
+                            SizedBox(width: 10),
+                            Text(
+                              'Delete chat',
+                              style: TextStyle(color: Colors.redAccent, fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

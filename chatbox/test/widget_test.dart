@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:chatbox/services/user_directory_service.dart';
+import 'package:chatbox/widgets/user_profile_sheet.dart';
+import 'package:chatbox/screens/discover/discover_users_screen.dart';
 import 'package:drift/native.dart';
 
 import 'package:chatbox/core/errors/app_exception.dart';
@@ -245,14 +248,11 @@ void main() {
       convRepo = LocalConversationRepository();
     });
 
-    test('getConversations loads seed conversations with Love Connection', () async {
-      final conversations = await convRepo.getConversations();
-      expect(conversations.length, greaterThanOrEqualTo(4));
-
-      final love = await convRepo.getLoveConnectionConversation();
-      expect(love, isNotNull);
-      expect(love!.isLoveConnection, isTrue);
-      expect(love.partner.username, '@twilight');
+    test('A new inbox contains no predefined or demo conversations', () async {
+      (convRepo as LocalConversationRepository).resetForTesting();
+      expect(await convRepo.getConversations(), isEmpty);
+      expect(await convRepo.getConversations(currentUserId: '@freshuser'), isEmpty);
+      expect(await convRepo.getLoveConnectionConversation(), isNull);
     });
 
     test('startOrGetConversation retrieves existing or creates new conversation', () async {
@@ -271,12 +271,95 @@ void main() {
     });
 
     test('markAsRead resets unread count for conversation', () async {
-      final love = await convRepo.getLoveConnectionConversation();
-      expect(love, isNotNull);
+      final conv = await convRepo.startOrGetConversation(
+        partner: User(id: 'user_erin', username: '@erin', displayName: 'Erin'),
+        currentUserId: '@markreader',
+      );
+      await convRepo.markAsRead(conv.id, currentUserId: '@markreader');
+      final all = await convRepo.getConversations(currentUserId: '@markreader');
+      expect(all.firstWhere((c) => c.id == conv.id).unreadCount, 0);
+    });
 
-      await convRepo.markAsRead(love!.id);
-      final updated = await convRepo.getLoveConnectionConversation();
-      expect(updated!.unreadCount, 0);
+    test('startOrGetConversation never duplicates and rejects messaging yourself', () async {
+      final partner = User(id: 'user_finn', username: '@finn', displayName: 'Finn');
+      final a = await convRepo.startOrGetConversation(partner: partner, currentUserId: '@gina');
+      final b = await convRepo.startOrGetConversation(partner: partner, currentUserId: '@gina');
+      expect(a.id, equals(b.id));
+      expect(a.id, equals(Conversation.idFor('@gina', '@finn')));
+      // Both participants compute the same conversation id
+      expect(Conversation.idFor('@finn', '@gina'), equals(a.id));
+      final all = await convRepo.getConversations(currentUserId: '@gina');
+      expect(all.where((c) => c.partner.username == '@finn').length, 1);
+
+      expect(
+        () => convRepo.startOrGetConversation(
+          partner: User(id: 'self', username: '@gina', displayName: 'Gina'),
+          currentUserId: '@gina',
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('Authenticated users have isolated dynamic inboxes with only their connected people and can delete chats', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final localDb = LocalDatabase(database: db);
+      final repo = LocalConversationRepository(database: localDb)..resetForTesting();
+
+      await localDb.saveAccount(
+        UserAccount.create(
+          accountId: 'acc_alice',
+          username: '@alice',
+          plaintextPassword: 'password123',
+        ),
+      );
+      await localDb.saveAccount(
+        UserAccount.create(
+          accountId: 'acc_bob',
+          username: '@bob',
+          plaintextPassword: 'password123',
+        ),
+      );
+
+      // Alice exchanges messages with @charlie; Bob exchanges messages with @dana
+      await localDb.saveMessage(
+        ChatMessage(
+          id: 'm_alice_charlie',
+          senderId: '@alice',
+          recipientId: '@charlie',
+          text: 'Hey Charlie',
+          timestamp: DateTime.now(),
+        ),
+      );
+      await localDb.saveMessage(
+        ChatMessage(
+          id: 'm_bob_dana',
+          senderId: '@bob',
+          recipientId: '@dana',
+          text: 'Hey Dana',
+          timestamp: DateTime.now(),
+        ),
+      );
+
+      final aliceInbox = await repo.getConversations(currentUserId: '@alice');
+      expect(aliceInbox.map((c) => c.partner.username), equals(['@charlie']));
+
+      final bobInbox = await repo.getConversations(currentUserId: '@bob');
+      expect(bobInbox.map((c) => c.partner.username), equals(['@dana']));
+
+      // Alice deletes her chat with @charlie; Bob's inbox remains intact
+      await repo.deleteConversation(
+        aliceInbox.first.id,
+        partnerUsername: '@charlie',
+        currentUserId: '@alice',
+      );
+
+      final aliceAfterDelete = await repo.getConversations(currentUserId: '@alice');
+      expect(aliceAfterDelete, isEmpty);
+
+      final bobAfterDelete = await repo.getConversations(currentUserId: '@bob');
+      expect(bobAfterDelete.map((c) => c.partner.username), equals(['@dana']));
+
+      await localDb.close();
     });
   });
 
@@ -380,10 +463,38 @@ void main() {
   });
 
   group('Inbox & Multi-Conversation UI Tests', () {
-    late ConversationRepository convRepo;
+    late ConversationRepository populatedRepo;
+
+    // Test fixture only: conversations a signed-in user would have after
+    // exchanging real messages. Production code has no such data.
+    Conversation fixtureConv(String handle, String text, Duration ago, {bool love = false}) {
+      final now = DateTime.now();
+      return Conversation(
+        id: Conversation.idFor('@me', '@$handle'),
+        partner: User(
+          id: 'user_$handle',
+          username: '@$handle',
+          displayName: handle[0].toUpperCase() + handle.substring(1),
+        ),
+        lastMessage: ChatMessage(
+          id: 'm_$handle',
+          senderId: '@$handle',
+          recipientId: '@me',
+          text: text,
+          timestamp: now.subtract(ago),
+        ),
+        lastMessageAt: now.subtract(ago),
+        isLoveConnection: love,
+      );
+    }
 
     setUp(() {
-      convRepo = LocalConversationRepository()..resetForTesting();
+      LocalConversationRepository().resetForTesting();
+      populatedRepo = MockConversationRepository([
+        fixtureConv('twilight', 'See you tonight', const Duration(minutes: 2), love: true),
+        fixtureConv('sarah', 'Sending it soon', const Duration(minutes: 30)),
+        fixtureConv('rahim', 'Thanks!', const Duration(hours: 2)),
+      ]);
     });
 
     testWidgets('ConversationTile renders correctly for Love Connection and regular chats',
@@ -429,7 +540,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: InboxScreen(
-            conversationRepository: convRepo,
+            conversationRepository: populatedRepo,
           ),
         ),
       );
@@ -462,7 +573,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: HomeScreen(
-            conversationRepository: convRepo,
+            conversationRepository: populatedRepo,
           ),
         ),
       );
@@ -491,7 +602,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: InboxScreen(
-            conversationRepository: convRepo,
+            conversationRepository: populatedRepo,
           ),
         ),
       );
@@ -568,35 +679,168 @@ void main() {
       expect(find.text('📷 Photo'), findsOneWidget);
     });
 
-    testWidgets('InboxScreen start conversation dialog safely guards single @ or whitespace input',
+    testWidgets('Find people lists real registered users, excludes yourself, and opens a profile',
+        (WidgetTester tester) async {
+      final directory = InMemoryUserDirectoryService();
+      for (final handle in ['me', 'alice', 'bob']) {
+        await directory.publishProfile(DirectoryProfile(
+          accountId: 'acc_$handle',
+          username: '@$handle',
+          publicIdentityKey: 'key_$handle',
+          lastSeen: DateTime.now(),
+        ));
+      }
+
+      DirectoryProfile? chosen;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    chosen = await Navigator.of(context).push<DirectoryProfile>(
+                      MaterialPageRoute(
+                        builder: (_) => DiscoverUsersScreen(
+                          currentUsername: '@me',
+                          directory: directory,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      // Real directory users are listed; the signed-in user is not
+      expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
+      expect(find.byKey(const ValueKey('discover_user_bob')), findsOneWidget);
+      expect(find.byKey(const ValueKey('discover_user_me')), findsNothing);
+
+      // A lone '@' or short query does not hit the network or crash
+      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), '@');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), 'al');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Type at least 3 characters to search.'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), 'ali');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
+      expect(find.byKey(const ValueKey('discover_user_bob')), findsNothing);
+
+      // Open profile and choose Message -> screen returns the selected user
+      await tester.tap(find.byKey(const ValueKey('discover_user_alice')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('profile_sheet_name')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('profile_sheet_message_button')));
+      await tester.pumpAndSettle();
+      expect(chosen?.username, '@alice');
+    });
+
+    testWidgets('Own profile sheet cannot start a conversation with yourself',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UserProfileSheet(
+              profile: DirectoryProfile(
+                accountId: 'acc_me',
+                username: '@me',
+                publicIdentityKey: 'key_me',
+                lastSeen: DateTime.now(),
+              ),
+              currentUsername: '@me',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('This is you'), findsOneWidget);
+      final button = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('profile_sheet_message_button')),
+      );
+      expect(button.onPressed, isNull);
+    });
+
+    testWidgets('Empty inbox shows a Find people action instead of demo chats',
         (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: InboxScreen(
-            conversationRepository: convRepo,
+            currentUser: User(id: 'acc_empty', username: '@emptyinbox', displayName: 'Empty', isCurrentUser: true),
+            conversationRepository: MockConversationRepository(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No individual chats yet'), findsOneWidget);
+      expect(find.byKey(const ValueKey('inbox_find_people_button')), findsOneWidget);
+      expect(find.text('Sarah'), findsNothing);
+      expect(find.text('Twilight'), findsNothing);
+    });
+
+    testWidgets('InboxScreen deletes a chat via options menu and confirmation dialog',
+        (WidgetTester tester) async {
+      final user = User(
+        id: 'acc_maya',
+        username: '@maya',
+        displayName: 'Maya',
+        isCurrentUser: true,
+      );
+      final partner = User(
+        id: 'user_liam',
+        username: '@liam',
+        displayName: 'Liam',
+        isCurrentUser: false,
+      );
+      final mockRepo = MockConversationRepository([
+        Conversation(
+          id: 'conv_maya_liam',
+          partner: partner,
+          lastMessage: ChatMessage(
+            id: 'm1',
+            senderId: '@liam',
+            recipientId: '@maya',
+            text: 'Hello Maya',
+            timestamp: DateTime.now(),
+          ),
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: InboxScreen(
+            currentUser: user,
+            conversationRepository: mockRepo,
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Open new conversation dialog
-      await tester.tap(find.byType(FloatingActionButton));
+      expect(find.text('Liam'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Chat options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete chat'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Start a Conversation'), findsOneWidget);
-
-      // Enter only '@' and tap Start Chat - should NOT throw RangeError and dialog remains open
-      await tester.enterText(find.byType(TextField).last, '@');
-      await tester.pump();
-      await tester.tap(find.text('Start Chat'));
-      await tester.pump();
-
-      // Dialog is still open because invalid clean username was ignored
-      expect(find.text('Start a Conversation'), findsOneWidget);
-
-      // Cancel dialog
-      await tester.tap(find.text('Cancel'));
+      expect(find.text('Delete chat with Liam?'), findsOneWidget);
+      await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
+
+      expect(find.text('Liam'), findsNothing);
+      expect(find.text('No individual chats yet'), findsOneWidget);
     });
   });
 
@@ -707,6 +951,7 @@ void main() {
         MyApp(
           home: ChatScreen(
             partnerName: 'Twilight',
+            partnerId: '@twilight',
             repository: repo,
           ),
         ),
@@ -721,9 +966,9 @@ void main() {
       // Verify input field exists
       expect(find.text('Type a message...'), findsOneWidget);
 
-      // Verify date grouping
-      expect(find.text('Today'), findsOneWidget);
-      expect(find.text('Yesterday'), findsOneWidget);
+      // No demo history: a new conversation starts empty
+      expect(find.textContaining('No messages yet'), findsOneWidget);
+      expect(find.text('Yesterday'), findsNothing);
 
       // Test sending a new message
       const testMessage = 'Hello from automated test!';
@@ -947,7 +1192,7 @@ void main() {
       expect(unlocked, isTrue);
     });
 
-    testWidgets('AuthGate routes to PasscodeSetupScreen when passcode not configured', (WidgetTester tester) async {
+    testWidgets('AuthGate opens straight to HomeScreen when the optional app lock is off', (WidgetTester tester) async {
       final db = AppDatabase(NativeDatabase.memory());
       final localDb = LocalDatabase(database: db);
       final authService = LocalAuthService(database: localDb, resetSession: true);
@@ -966,8 +1211,83 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('Create App Passcode'), findsOneWidget);
+      // App lock is optional and off by default: no forced passcode setup
+      expect(find.text('Create App Passcode'), findsNothing);
+      expect(find.byType(AppLockScreen), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      // Backgrounding with the lock off never shows a lock screen
+      freshLockService.lockApp();
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(AppLockScreen), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
       await localDb.close();
+    });
+
+    testWidgets('ProfileScreen shows App Lock off by default and offers to turn it on', (WidgetTester tester) async {
+      final freshLock = MockAppLockService(storage: InMemorySecureStorageService());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ProfileScreen(
+            currentUser: User(id: 'zed', username: '@zed'),
+            appLockService: freshLock,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Off • Opens straight to your chats'), findsOneWidget);
+      expect(tester.widget<Switch>(find.byKey(const ValueKey('app_lock_switch'))).value, isFalse);
+      expect(find.text('Lock App Now'), findsNothing);
+
+      // Turning it on starts passcode setup
+      await tester.tap(find.byKey(const ValueKey('app_lock_switch')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Create App Passcode'), findsOneWidget);
+    });
+
+    testWidgets('ProfileScreen turning App Lock off requires the current passcode, then removes it', (WidgetTester tester) async {
+      await lockService.setPasscode('2468');
+      lockService.unlockApp();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ProfileScreen(
+            currentUser: User(id: 'yan', username: '@yan'),
+            appLockService: lockService,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.widget<Switch>(find.byKey(const ValueKey('app_lock_switch'))).value, isTrue);
+
+      await tester.tap(find.byKey(const ValueKey('app_lock_switch')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(AppLockScreen), findsOneWidget);
+
+      for (final d in ['2', '4', '6', '8']) {
+        await tester.tap(find.text(d));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(await lockService.isPasscodeConfigured(), isFalse);
+      expect(find.text('Off • Opens straight to your chats'), findsOneWidget);
     });
 
     testWidgets('ProfileScreen displays Security & App Lock card and allows Lock App Now', (WidgetTester tester) async {
@@ -986,9 +1306,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Security & App Lock'), findsOneWidget);
-      expect(find.text('Active • Protected locally'), findsOneWidget);
+      expect(find.text('On • Passcode after reopening or 5 min away'), findsOneWidget);
 
       // Tap "Lock App Now"
+      await tester.ensureVisible(find.text('Lock App Now'));
+      await tester.pump();
       await tester.tap(find.text('Lock App Now'));
       await tester.pump();
 
@@ -5479,12 +5801,13 @@ class MockConversationRepository implements ConversationRepository {
       Stream.value(conversations);
 
   @override
-  Future<void> markAsRead(String conversationId) async {}
+  Future<void> markAsRead(String conversationId, {String? currentUserId}) async {}
 
   @override
   Future<Conversation> startOrGetConversation({
     required User partner,
     bool isLoveConnection = false,
+    String? currentUserId,
   }) async {
     final conv = Conversation(
       id: 'test_${partner.id}',
@@ -5496,9 +5819,26 @@ class MockConversationRepository implements ConversationRepository {
   }
 
   @override
-  Future<void> demoteLoveConnection({String? partnerUsername}) async {
+  Future<void> demoteLoveConnection({
+    String? partnerUsername,
+    String? currentUserId,
+  }) async {
     conversations = conversations
         .map((c) => c.isLoveConnection ? c.copyWith(isLoveConnection: false) : c)
+        .toList();
+  }
+
+  @override
+  Future<void> deleteConversation(
+    String conversationId, {
+    String? partnerUsername,
+    String? currentUserId,
+  }) async {
+    conversations = conversations
+        .where((c) =>
+            c.id != conversationId &&
+            (partnerUsername == null ||
+                c.partner.username.toLowerCase() != partnerUsername.toLowerCase()))
         .toList();
   }
 

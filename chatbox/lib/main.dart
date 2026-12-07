@@ -11,6 +11,8 @@ import 'package:chatbox/repositories/auth_repository.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/screens/auth/auth_gate.dart';
 import 'package:chatbox/services/app_lock_service.dart';
+import 'package:chatbox/services/auth_service.dart';
+import 'package:chatbox/services/encryption_service.dart';
 import 'package:chatbox/services/notification_service.dart';
 import 'package:chatbox/widgets/top_notification_banner.dart';
 
@@ -110,9 +112,15 @@ void main() async {
   await notificationService.initialize();
 
   // 6. Singleton Dependency Injection
-  final authRepository = DefaultAuthRepository();
+  // A single identity-key service is shared by authentication and messaging so
+  // the keys loaded at login are the ones used to encrypt/decrypt payloads.
+  final encryptionService = StandardE2EEEncryptionService.instance;
+  final authRepository = DefaultAuthRepository(
+    authService: LocalAuthService(encryptionService: encryptionService),
+  );
   final chatRepository = LocalChatRepository(
     notificationService: notificationService,
+    encryptionService: encryptionService,
   );
   final appLockService = DefaultAppLockService();
 
@@ -125,7 +133,6 @@ void main() async {
 }
 
 class MyApp extends StatelessWidget {
-  final String partnerName;
   final AuthRepository? authRepository;
   final ChatRepository? chatRepository;
   final AppLockService? appLockService;
@@ -134,7 +141,6 @@ class MyApp extends StatelessWidget {
 
   const MyApp({
     super.key,
-    this.partnerName = AppConstants.defaultPartnerName,
     this.authRepository,
     this.chatRepository,
     this.appLockService,

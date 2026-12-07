@@ -51,13 +51,13 @@ class FirebaseRelayService implements RelayService {
     }
   }
 
+  /// The signed-in account's Firebase session is managed by the auth
+  /// service. Anonymous sessions are deliberately NOT created: the database
+  /// rules reject them for every path, and an anonymous user would replace
+  /// the real session in the SDK and look like a different account.
   Future<void> _ensureAuth() async {
-    try {
-      if (_auth.currentUser == null) {
-        await _auth.signInAnonymously();
-      }
-    } catch (e) {
-      debugPrint('FirebaseRelayService: _ensureAuth notice: $e');
+    if (_auth.currentUser == null && AppConstants.enableDebugLogs) {
+      debugPrint('FirebaseRelayService: no Firebase session; request will be rejected by rules');
     }
   }
 
@@ -81,64 +81,98 @@ class FirebaseRelayService implements RelayService {
 
     await _ensureAuth();
     final json = envelope.toJson();
+    // Canonical identifiers so RTDB rules can verify the sender owns `sender_id`
+    // (via /directory) and that `recipient_id` matches the queue it is written to.
+    json['sender_id'] = _sanitizeKey(envelope.senderId);
+    json['senderUsername'] = _sanitizeKey(envelope.senderId);
+    json['recipient_id'] = _sanitizeKey(envelope.recipientId);
+    final authUid = _auth.currentUser?.uid;
+    if (authUid != null) json['senderUid'] = authUid;
 
-    // 1. Dual-write to /relays/{recipientId}/{envelope.id} for backward compatibility
-    final targetPath = '/relays/${_sanitizeKey(envelope.recipientId)}/${envelope.id}';
-    try {
-      await _messageRef(envelope.recipientId, envelope.id).set(json);
-      debugPrint('SEND: path=$targetPath, success, messageId=${envelope.id}');
-    } catch (e) {
-      debugPrint('SEND: path=$targetPath, notice: $e');
-    }
-
-    // 2. High-concurrency inbox node: /inbox/{recipientUid}/{pushId} with time-ordered push
-    String? recipientUid = envelope.recipientUid;
-    if (recipientUid == null || recipientUid.isEmpty) {
-      try {
-        recipientUid = await _directory.lookupUidByUsername(envelope.recipientId);
-      } catch (_) {}
-    }
-
-    if (recipientUid != null && recipientUid.isNotEmpty) {
-      final currentUid = _auth.currentUser?.uid ?? envelope.senderUid ?? envelope.senderId;
-      final senderUsername = HashUtils.normalizeUsername(envelope.senderId);
-      final inboxRef = _database.ref('inbox').child(recipientUid).push();
-      final pushId = inboxRef.key ?? envelope.id;
-
-      final inboxData = {
-        'id': envelope.id,
-        'senderUid': currentUid,
-        'senderUsername': senderUsername,
-        'ciphertext': envelope.ciphertextPayload,
-        'type': envelope.envelopeType,
-        'timestamp': envelope.timestamp.millisecondsSinceEpoch,
-        'expiresAt': envelope.expiresAt.millisecondsSinceEpoch,
-      };
-
-      // Exponential backoff retry: 1s, 2s, 4s (max 30s) with jitter up to 3 retries
-      int attempts = 0;
-      const maxRetries = 3;
-      final random = Random();
-
-      while (attempts <= maxRetries) {
+    // Each envelope is written to exactly ONE queue. Writing to both /relays and
+    // /inbox made the recipient process every message twice and left a copy
+    // behind in whichever queue the ACK did not hit.
+    //
+    // Short-lived UI signals (typing, presence, luv bursts) go to /relays only:
+    // their listeners read /relays, and an /inbox write would trigger an FCM
+    // push and burn the sender's rate-limit budget for no benefit.
+    if (!_isRealtimeOnlySignal(envelope)) {
+      String? recipientUid = envelope.recipientUid;
+      if (recipientUid == null || recipientUid.isEmpty) {
         try {
-          attempts++;
-          await inboxRef.set(inboxData);
-          if (AppConstants.enableDebugLogs) {
-            debugPrint('SEND: pushId=$pushId, recipientUid=$recipientUid, retry=${attempts - 1}');
-          }
-          break;
+          recipientUid = await _directory.lookupUidByUsername(envelope.recipientId);
+        } catch (_) {}
+      }
+
+      if (recipientUid != null && recipientUid.isNotEmpty) {
+        try {
+          await _writeInbox(envelope, recipientUid);
+          return;
         } catch (e) {
-          if (attempts > maxRetries) {
-            debugPrint('SEND: pushId=$pushId, recipientUid=$recipientUid, failed after $maxRetries retries: $e');
-            rethrow;
-          }
-          final delayMs = min(
-            30000,
-            (1000 * (1 << (attempts - 1))) + random.nextInt(250 * attempts),
-          );
-          await Future.delayed(Duration(milliseconds: delayMs));
+          debugPrint('SEND: inbox write failed for ${envelope.id}, falling back to /relays: $e');
         }
+      }
+    }
+
+    // Fallback / realtime signal path: /relays/{recipientId}/{envelope.id}.
+    // Errors propagate so the caller can mark the message as failed instead of sent.
+    final targetPath = '/relays/${_sanitizeKey(envelope.recipientId)}/${envelope.id}';
+    await _messageRef(envelope.recipientId, envelope.id).set(json);
+    debugPrint('SEND: path=$targetPath, success, messageId=${envelope.id}');
+  }
+
+  /// Max lifetime of an /inbox entry. The RTDB rule caps `expiresAt` at
+  /// now + 48h (server clock); one hour of margin absorbs client clock skew.
+  static const Duration _maxInboxTtl = Duration(hours: 47);
+
+  static bool _isRealtimeOnlySignal(EphemeralRelayEnvelope envelope) =>
+      envelope.isTypingSignal ||
+      envelope.isPresenceSignal ||
+      envelope.isLoveLuvSignal;
+
+  Future<void> _writeInbox(EphemeralRelayEnvelope envelope, String recipientUid) async {
+    final currentUid = _auth.currentUser?.uid ?? envelope.senderUid ?? envelope.senderId;
+    final senderUsername = HashUtils.normalizeUsername(envelope.senderId);
+    final inboxRef = _database.ref('inbox').child(recipientUid).push();
+    final pushId = inboxRef.key ?? envelope.id;
+
+    final maxExpiry = DateTime.now().toUtc().add(_maxInboxTtl);
+    final expiresAt = envelope.expiresAt.isAfter(maxExpiry) ? maxExpiry : envelope.expiresAt;
+
+    final inboxData = {
+      'id': envelope.id,
+      'senderUid': currentUid,
+      'senderUsername': senderUsername,
+      'recipient_id': _sanitizeKey(envelope.recipientId),
+      'ciphertext': envelope.ciphertextPayload,
+      'type': envelope.envelopeType,
+      'timestamp': envelope.timestamp.millisecondsSinceEpoch,
+      'expiresAt': expiresAt.millisecondsSinceEpoch,
+    };
+
+    // Exponential backoff retry: 1s, 2s, 4s (max 30s) with jitter up to 3 retries
+    int attempts = 0;
+    const maxRetries = 3;
+    final random = Random();
+
+    while (true) {
+      try {
+        attempts++;
+        await inboxRef.set(inboxData);
+        if (AppConstants.enableDebugLogs) {
+          debugPrint('SEND: pushId=$pushId, recipientUid=$recipientUid, retry=${attempts - 1}');
+        }
+        return;
+      } catch (e) {
+        if (attempts > maxRetries) {
+          debugPrint('SEND: pushId=$pushId, recipientUid=$recipientUid, failed after $maxRetries retries: $e');
+          rethrow;
+        }
+        final delayMs = min(
+          30000,
+          (1000 * (1 << (attempts - 1))) + random.nextInt(250 * attempts),
+        );
+        await Future.delayed(Duration(milliseconds: delayMs));
       }
     }
   }
@@ -183,6 +217,11 @@ class FirebaseRelayService implements RelayService {
               if (entry.value is Map) {
                 final map = Map<String, dynamic>.from(entry.value as Map);
                 map['_pushId'] = entry.key.toString();
+                // Older inbox entries carry no recipient_id; they are ours by path.
+                map['recipient_id'] ??= cleanId;
+                // senderUsername is the only sender field the rules verify
+                // (it must map to the writer's uid); never trust anything else.
+                map['sender_id'] = map['senderUsername'];
                 final env = EphemeralRelayEnvelope.fromJson(map);
                 if (env.isExpired(now)) {
                   _database.ref('inbox').child(uid).child(entry.key.toString()).remove().ignore();

@@ -108,8 +108,13 @@ class AppDatabase extends _$AppDatabase {
             await m.createTable(userAccounts);
           }
           if (from < 3) {
-            await m.addColumn(userAccounts, userAccounts.recoveryKeyHash);
-            await m.addColumn(userAccounts, userAccounts.recoveryKeySalt);
+            // A v1 database got user_accounts from createTable above, which
+            // already uses the current schema (recovery columns included).
+            // Adding them again would fail with "duplicate column name".
+            if (from >= 2) {
+              await m.addColumn(userAccounts, userAccounts.recoveryKeyHash);
+              await m.addColumn(userAccounts, userAccounts.recoveryKeySalt);
+            }
             await m.createTable(securityLogs);
           }
           if (from < 4) {

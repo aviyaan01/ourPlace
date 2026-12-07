@@ -3,8 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:chatbox/database/app_database.dart';
 import 'package:chatbox/database/local_database.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
+import 'package:chatbox/screens/auth/app_lock_screen.dart';
 import 'package:chatbox/screens/auth/auth_gate.dart';
 import 'package:chatbox/screens/auth/auth_screen.dart';
+import 'package:chatbox/screens/home_screen.dart';
 import 'package:chatbox/services/app_lock_service.dart';
 import 'package:chatbox/services/auth_service.dart';
 import 'package:chatbox/services/secure_storage_service.dart';
@@ -100,6 +102,85 @@ void main() {
       expect(restartedLockService.isLockedOut(), isTrue);
       expect(restartedLockService.remainingLockoutSeconds(), greaterThan(50));
       expect(restartedLockService.failedAttempts, equals(5));
+    });
+
+    void simulateBackgroundAndReturn(WidgetTester tester) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+
+    testWidgets('Switching apps / minimizing briefly keeps the user signed in and unlocked',
+        (WidgetTester tester) async {
+      final lockService = DefaultAppLockService(storage: secureStorage);
+      await lockService.setPasscode('1234');
+      await authRepo.register(username: '@nova', password: 'Password123!');
+      lockService.unlockApp();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthGate(authRepository: authRepo, appLockService: lockService),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      // Several quick trips away (tab/app switch, minimize) within the grace period
+      for (var i = 0; i < 3; i++) {
+        simulateBackgroundAndReturn(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(HomeScreen), findsOneWidget);
+        expect(find.byType(AppLockScreen), findsNothing);
+        expect(find.byType(AuthScreen), findsNothing);
+      }
+    });
+
+    testWidgets('Long time in background locks to AppLockScreen (never AuthScreen), and signOut returns to AuthScreen',
+        (WidgetTester tester) async {
+      final lockService = DefaultAppLockService(storage: secureStorage);
+      await lockService.setPasscode('1234');
+      await authRepo.register(
+        username: '@luna',
+        password: 'Password123!',
+      );
+      lockService.unlockApp();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthGate(
+            authRepository: authRepo,
+            appLockService: lockService,
+            // Any time away counts as "long" for this test
+            lockGracePeriod: Duration.zero,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      simulateBackgroundAndReturn(tester);
+      await tester.pumpAndSettle();
+
+      // Must show AppLockScreen (passkey/biometrics), NOT AuthScreen
+      expect(find.byType(AppLockScreen), findsOneWidget);
+      expect(find.byType(AuthScreen), findsNothing);
+
+      // Unlock with 4-digit passcode -> returns to HomeScreen
+      for (final d in ['1', '2', '3', '4']) {
+        await tester.tap(find.text(d));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      // Explicit sign out -> requires AuthScreen sign in again
+      await authRepo.signOut();
+      await tester.pumpAndSettle();
+      expect(find.byType(AuthScreen), findsOneWidget);
     });
   });
 }

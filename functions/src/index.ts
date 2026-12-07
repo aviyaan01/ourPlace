@@ -1,10 +1,22 @@
 import * as admin from 'firebase-admin';
 import * as functions from 'firebase-functions';
+import * as crypto from 'crypto';
 
 admin.initializeApp();
 
 const db = admin.database();
 const storage = admin.storage();
+
+/** Envelope types that never need to wake the recipient's device. */
+const SIGNAL_TYPES = new Set([
+  'typing',
+  'presence',
+  'delivery_receipt',
+  'read_receipt',
+  'love_luv_burst',
+]);
+const MESSAGE_LIMIT_PER_MIN = 100;
+const SIGNAL_LIMIT_PER_MIN = 600;
 
 /**
  * 1. onMessageCreated Trigger:
@@ -22,31 +34,37 @@ export const onMessageCreated = functions.database
     if (!envelope) return null;
 
     const senderUid = envelope.senderUid || 'anonymous';
-    const now = Date.now();
+    const type = String(envelope.type || 'message');
+    const isSignal = SIGNAL_TYPES.has(type);
 
-    // 1. Rate Limiting Check: max 100 messages per minute per sender
-    const rateLimitRef = db.ref(`/rate_limits/${senderUid}`);
-    const rateLimitSnap = await rateLimitRef.get();
-    let currentWindow = { count: 0, resetAt: now + 60000 };
-
-    if (rateLimitSnap.exists()) {
-      const val = rateLimitSnap.val();
-      if (val && val.resetAt && now < val.resetAt) {
-        currentWindow = val;
+    // 1. Rate limiting, in separate buckets so receipts (one read receipt per
+    //    unread message when a chat is opened) cannot exhaust the budget for
+    //    real messages and get them purged. A transaction keeps the counter
+    //    correct when several envelopes arrive at once.
+    const bucket = isSignal ? 'signals' : 'messages';
+    const limit = isSignal ? SIGNAL_LIMIT_PER_MIN : MESSAGE_LIMIT_PER_MIN;
+    const rateLimitRef = db.ref(`/rate_limits/${senderUid}/${bucket}`);
+    const result = await rateLimitRef.transaction((current) => {
+      const now = Date.now();
+      if (!current || !current.resetAt || now >= current.resetAt) {
+        return { count: 1, resetAt: now + 60000 };
       }
-    }
+      return { count: (current.count || 0) + 1, resetAt: current.resetAt };
+    });
+    const count = result.snapshot.val()?.count ?? 0;
 
-    currentWindow.count = (currentWindow.count || 0) + 1;
-
-    if (currentWindow.count > 100) {
+    if (count > limit) {
       console.warn(
-        `RATE LIMIT EXCEEDED: Sender ${senderUid} exceeded 100 msgs/min (count=${currentWindow.count}). Purging envelope ${pushId}.`
+        `RATE LIMIT EXCEEDED: Sender ${senderUid} exceeded ${limit} ${bucket}/min (count=${count}). Purging envelope ${pushId}.`
       );
       await snapshot.ref.remove();
       return null;
     }
 
-    await rateLimitRef.set(currentWindow);
+    // Signals are drained the next time the app runs; waking the device for
+    // each one costs battery and FCM quota for nothing the user sees.
+    if (isSignal) return null;
+    const now = Date.now();
 
     // 2. Fetch recipient's FCM registration token
     const fcmSnap = await db.ref(`/users/${uid}/private/fcm`).get();
@@ -153,3 +171,90 @@ export const cleanupExpiredInbox = functions.pubsub
 
     return null;
   });
+
+/**
+ * 3. Password reset with the 12-word recovery key (callable, no sign-in needed).
+ *
+ * The client stores a verifier at /recovery/{uid} = { hash, salt } where
+ * hash = PBKDF2-HMAC-SHA256(normalizedPhrase, salt, 10000 iterations, 32 bytes)
+ * as hex, matching RecoveryKeyUtils.hashRecoveryKey in the app. The phrase
+ * itself never leaves the device except in this call, over TLS.
+ *
+ * On success the Firebase Auth password is replaced and all refresh tokens are
+ * revoked, signing out every other device. Errors never say whether the
+ * username exists.
+ */
+const RECOVERY_ATTEMPTS_PER_HOUR = 5;
+const RECOVERY_PBKDF2_ITERATIONS = 10000;
+
+function pbkdf2Hex(secret: string, salt: string): string {
+  return crypto
+    .pbkdf2Sync(Buffer.from(secret, 'utf8'), Buffer.from(salt, 'utf8'), RECOVERY_PBKDF2_ITERATIONS, 32, 'sha256')
+    .toString('hex');
+}
+
+function legacySha256Hex(secret: string, salt: string): string {
+  return crypto.createHash('sha256').update(`${salt}:${secret}`, 'utf8').digest('hex');
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+export const resetPasswordWithRecoveryKey = functions.https.onCall(async (data) => {
+  const username = String(data?.username ?? '').trim().replace(/@/g, '').toLowerCase();
+  const phrase = String(data?.recoveryPhrase ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const newPassword = String(data?.newPassword ?? '');
+
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) {
+    throw new functions.https.HttpsError('invalid-argument', 'Invalid username.');
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    throw new functions.https.HttpsError('invalid-argument', 'Password must be 6 to 128 characters.');
+  }
+  if (phrase.split(' ').length !== 12) {
+    throw new functions.https.HttpsError('invalid-argument', 'Recovery phrase must contain 12 words.');
+  }
+
+  // Throttle per username before doing any lookups. A 12-word phrase has
+  // ~132 bits of entropy, so this mainly stops abuse and username probing.
+  const attemptsRef = db.ref(`/recovery_attempts/${username}`);
+  const attempt = await attemptsRef.transaction((current) => {
+    const now = Date.now();
+    if (!current || !current.resetAt || now >= current.resetAt) {
+      return { count: 1, resetAt: now + 3600000 };
+    }
+    return { count: (current.count || 0) + 1, resetAt: current.resetAt };
+  });
+  const attemptCount = attempt.snapshot.val()?.count ?? 0;
+  if (attemptCount > RECOVERY_ATTEMPTS_PER_HOUR) {
+    throw new functions.https.HttpsError('resource-exhausted', 'Too many attempts. Try again in an hour.');
+  }
+
+  const denied = new functions.https.HttpsError('permission-denied', 'Invalid username or recovery phrase.');
+
+  const uid = (await db.ref(`/usernames/${username}`).get()).val();
+  const verifier = typeof uid === 'string' && uid ? (await db.ref(`/recovery/${uid}`).get()).val() : null;
+  if (!verifier || typeof verifier.hash !== 'string' || typeof verifier.salt !== 'string') {
+    // Same work as a real check, so timing does not reveal which usernames exist.
+    pbkdf2Hex(phrase, 'dummy-salt');
+    throw denied;
+  }
+
+  const matches =
+    safeEqualHex(pbkdf2Hex(phrase, verifier.salt), verifier.hash) ||
+    safeEqualHex(legacySha256Hex(phrase, verifier.salt), verifier.hash);
+  if (!matches) {
+    console.warn(`Recovery reset rejected for uid ${uid} (attempt ${attemptCount}).`);
+    throw denied;
+  }
+
+  await admin.auth().updateUser(uid, { password: newPassword });
+  await admin.auth().revokeRefreshTokens(uid);
+  await attemptsRef.remove();
+  console.log(`Recovery reset succeeded for uid ${uid}.`);
+  return { ok: true };
+});

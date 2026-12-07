@@ -264,7 +264,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
                 /// Tab View (Sign In vs Create Account)
                 SizedBox(
-                  height: 320,
+                  height: 345,
                   child: TabBarView(
                     controller: _tabController,
                     children: [

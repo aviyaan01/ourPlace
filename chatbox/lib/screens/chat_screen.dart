@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:chatbox/main.dart';
 import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
+import 'package:chatbox/core/utils/id_utils.dart';
 import 'package:chatbox/models/media_attachment.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:chatbox/models/user.dart';
@@ -33,8 +34,8 @@ class ChatScreen extends StatefulWidget {
 
   const ChatScreen({
     super.key,
-    this.partnerName = AppConstants.defaultPartnerName,
-    this.partnerId = AppConstants.defaultPartnerId,
+    required this.partnerName,
+    required this.partnerId,
     this.currentUser,
     this.repository,
     this.authRepository,
@@ -52,6 +53,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   List<ChatMessage> _messages = [];
   bool _isLoading = true;
+  String? _loadError;
 
   // Phase 13: Real-Time state & subscriptions
   bool _isPartnerTyping = false;
@@ -102,6 +104,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// The message list is reversed, so offset 0 is the newest message. Only
+  /// auto-scroll when the user hasn't scrolled up to read older history.
+  void _scrollToLatestIfNearBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final offset = _scrollController.offset;
+      if (offset > 0 && offset < 300) {
+        _scrollController.animateTo(
+          0.0,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
   void _initRealtimeSubscriptions() {
     // 1. Reactive messages stream from local SQLite
     _messageSubscription = _chatRepository
@@ -111,7 +129,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _messages = updatedList;
+          _isLoading = false;
+          _loadError = null;
         });
+        // A new message arrived or was sent while the chat is open: keep it
+        // in view if the user is already at (or near) the latest message.
+        _scrollToLatestIfNearBottom();
       }
     });
 
@@ -226,39 +249,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// Load persisted messages via ChatRepository
+  /// Load persisted messages via ChatRepository. History lives in the local
+  /// database, so it survives navigation, backgrounding and restarts.
   Future<void> _loadMessagesFromRepository() async {
     try {
       final storedMessages = await _chatRepository.getMessages(
         widget.partnerId,
         currentUserId: _currentUserId,
       );
-
-      if (storedMessages.isEmpty) {
-        if (widget.partnerId == AppConstants.defaultPartnerId) {
-          final seedMessages = _generateInitialSeedMessages();
-          await _chatRepository.seedInitialMessages(seedMessages);
-          if (mounted) {
-            setState(() {
-              _messages = seedMessages;
-              _isLoading = false;
-            });
-          }
-        } else {
-          if (mounted) {
-            setState(() {
-              _messages = [];
-              _isLoading = false;
-            });
-          }
-        }
-      } else {
-        if (mounted) {
-          setState(() {
-            _messages = storedMessages;
-            _isLoading = false;
-          });
-        }
+      if (mounted) {
+        setState(() {
+          _messages = storedMessages;
+          _isLoading = false;
+          _loadError = null;
+        });
       }
       // Phase 12: Mark conversation as read and emit read receipts
       await _chatRepository.markConversationAsRead(
@@ -266,78 +270,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         currentUserId: _currentUserId,
       );
     } catch (e) {
+      debugPrint('ChatScreen: failed to load messages: $e');
       if (mounted) {
         setState(() {
-          _messages = widget.partnerId == AppConstants.defaultPartnerId
-              ? _generateInitialSeedMessages()
-              : [];
           _isLoading = false;
+          _loadError = 'Could not load messages. Pull down or reopen the chat to retry.';
         });
       }
     }
-  }
-
-  /// Initial seed messages to populate on first run
-  List<ChatMessage> _generateInitialSeedMessages() {
-    final now = DateTime.now();
-    final yesterday = now.subtract(const Duration(days: 1));
-
-    return [
-      ChatMessage(
-        id: 'seed_005',
-        senderId: widget.partnerId,
-        recipientId: _currentUserId,
-        text: "Let's get dinner together soon! 🍕",
-        timestamp: now.subtract(const Duration(minutes: 1, seconds: 30)),
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-      ChatMessage(
-        id: 'seed_004',
-        senderId: widget.partnerId,
-        recipientId: _currentUserId,
-        text: "Pretty good! Can't wait to celebrate with you 🎉",
-        timestamp: now.subtract(const Duration(minutes: 2)),
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-      ChatMessage(
-        id: 'seed_003',
-        senderId: _currentUserId,
-        recipientId: widget.partnerId,
-        text: 'How about yours?',
-        timestamp: now.subtract(const Duration(minutes: 3, seconds: 30)),
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-      ChatMessage(
-        id: 'seed_002',
-        senderId: _currentUserId,
-        recipientId: widget.partnerId,
-        text: 'It was great! Just finished the project.',
-        timestamp: now.subtract(const Duration(minutes: 4)),
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-      ChatMessage(
-        id: 'seed_001',
-        senderId: widget.partnerId,
-        recipientId: _currentUserId,
-        text: 'Hey! How was your day? 😊',
-        timestamp: now.subtract(const Duration(minutes: 5)),
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-      ChatMessage(
-        id: 'seed_000',
-        senderId: widget.partnerId,
-        recipientId: _currentUserId,
-        text: 'Good night, sleep well! ❤️',
-        timestamp: yesterday,
-        type: MessageType.text,
-        status: MessageStatus.read,
-      ),
-    ];
   }
 
   /// Send message: update UI, delegate persistence and dispatch to ChatRepository
@@ -352,7 +292,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final normRecipient = HashUtils.normalizeUsername(widget.partnerId);
 
     final newMessage = ChatMessage(
-      id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
+      id: IdUtils.newId('msg'),
       senderId: normSender,
       recipientId: normRecipient,
       text: text,
@@ -439,7 +379,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       .generateSampleMediaBytes(MessageType.image);
                   setState(() {
                     _pendingAttachment = MediaAttachment(
-                      id: 'img_${DateTime.now().millisecondsSinceEpoch}',
+                      id: IdUtils.newId('img'),
                       type: MessageType.image,
                       fileName: 'Sunset_Memory_${DateTime.now().hour}${DateTime.now().minute}.png',
                       mimeType: 'image/png',
@@ -495,7 +435,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         .generateSampleMediaBytes(MessageType.audio);
 
     final att = MediaAttachment(
-      id: 'audio_${DateTime.now().millisecondsSinceEpoch}',
+      id: IdUtils.newId('audio'),
       type: MessageType.audio,
       fileName: 'Voice_Note_${DateTime.now().hour}${DateTime.now().minute}.m4a',
       mimeType: 'audio/m4a',
@@ -504,7 +444,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
 
     final newMsg = ChatMessage(
-      id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
+      id: IdUtils.newId('msg'),
       senderId: _currentUserId,
       recipientId: widget.partnerId,
       text: '',
@@ -669,8 +609,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final isLovePartner = widget.isLoveConnection ||
-        widget.partnerId == AppConstants.defaultPartnerId;
+    final isLovePartner = widget.isLoveConnection;
 
     return FloatingHeartsOverlay(
       child: Scaffold(
@@ -689,6 +628,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               onOpenCoupleSpace: isLovePartner ? _openCoupleSpace : null,
               onSignOut: widget.authRepository != null
                   ? () async {
+                      AppScope.maybeOf(context)?.appLockService.lockApp();
                       await widget.authRepository!.signOut();
                     }
                   : null,
@@ -702,7 +642,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         color: Colors.white38,
                       ),
                     )
-                  : GestureDetector(
+                  : _loadError != null
+                      ? _ChatStatusMessage(
+                          icon: Icons.error_outline,
+                          message: _loadError!,
+                          actionLabel: 'Retry',
+                          onAction: () {
+                            setState(() => _isLoading = true);
+                            _loadMessagesFromRepository();
+                          },
+                        )
+                      : _messages.isEmpty
+                          ? _ChatStatusMessage(
+                              icon: Icons.lock_outline,
+                              message:
+                                  'No messages yet.\nSay hello to ${widget.partnerName} — messages are end-to-end encrypted.',
+                            )
+                          : GestureDetector(
                       onTap: () => FocusScope.of(context).unfocus(),
                       behavior: HitTestBehavior.translucent,
                       child: _ChatMessageArea(
@@ -739,6 +695,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ),
   );
 }
+}
+
+/// Centered empty / error state for the chat body.
+class _ChatStatusMessage extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  const _ChatStatusMessage({
+    required this.icon,
+    required this.message,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white24, size: 40),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white54, fontSize: 14, height: 1.4),
+            ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 12),
+              TextButton(onPressed: onAction, child: Text(actionLabel!)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Chat message area with reverse scrolling, date grouping, and status tracking

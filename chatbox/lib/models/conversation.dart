@@ -19,6 +19,17 @@ class Conversation {
     this.lastMessageAt,
   });
 
+  /// Canonical ID of the one-to-one conversation between two users.
+  ///
+  /// Derived from the sorted pair of normalized usernames, so both
+  /// participants (and every device) compute the same ID and starting a chat
+  /// twice, from either side, can never create a duplicate conversation.
+  static String idFor(String userA, String userB) {
+    String clean(String u) => u.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+    final pair = [clean(userA), clean(userB)]..sort();
+    return 'dm_${pair[0]}_${pair[1]}';
+  }
+
   /// Check if the conversation has unread messages
   bool get hasUnread => unreadCount > 0;
 

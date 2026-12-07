@@ -61,7 +61,7 @@ class ChatMessage {
   }
 
   /// Get sender display name (for UI compatibility)
-  String getSenderName([String partnerName = '@twilight', String currentUserName = 'You']) {
+  String getSenderName([String partnerName = 'Partner', String currentUserName = 'You']) {
     return isSent ? currentUserName : partnerName;
   }
 

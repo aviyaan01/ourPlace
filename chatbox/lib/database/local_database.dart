@@ -19,6 +19,10 @@ class LocalDatabase {
 
   factory LocalDatabase({AppDatabase? database}) {
     if (database != null) {
+      if (_instance._db != database) {
+        _instance._auxTablesDb = null;
+        _instance.activeUsername = null;
+      }
       _instance._db = database;
     }
     return _instance;
@@ -112,12 +116,208 @@ class LocalDatabase {
     });
   }
 
+  /// Ensure auxiliary per-user conversation tracking tables exist
+  AppDatabase? _auxTablesDb;
+
+  Future<void> _ensureAuxTables() async {
+    final currentDb = db;
+    if (_auxTablesDb == currentDb) return;
+    await currentDb.customStatement('''
+      CREATE TABLE IF NOT EXISTS imported_conversations (
+        owner_user_id TEXT NOT NULL,
+        partner_username TEXT NOT NULL,
+        PRIMARY KEY (owner_user_id, partner_username)
+      )
+    ''');
+    await currentDb.customStatement('''
+      CREATE TABLE IF NOT EXISTS deleted_conversations (
+        owner_user_id TEXT NOT NULL,
+        partner_username TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_user_id, partner_username)
+      )
+    ''');
+    // Conversations the user opened from discovery before any message was
+    // exchanged. Persisted so an empty chat the user started survives restarts.
+    await currentDb.customStatement('''
+      CREATE TABLE IF NOT EXISTS started_conversations (
+        owner_user_id TEXT NOT NULL,
+        partner_username TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_user_id, partner_username)
+      )
+    ''');
+    _auxTablesDb = currentDb;
+  }
+
+  String _normalizeKey(String raw) {
+    final clean = raw.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+    return clean;
+  }
+
+  Future<Set<String>> _resolveCurrentUserAliases(String currentUserId) async {
+    final trimmed = currentUserId.trim();
+    final isDefaultMode = trimmed.isEmpty || trimmed == 'current_user';
+    final effectiveCurrent = isDefaultMode
+        ? (activeUsername ?? 'current_user')
+        : trimmed;
+
+    final cleanCurrent = _normalizeKey(effectiveCurrent);
+    final aliases = <String>{
+      if (effectiveCurrent.isNotEmpty) effectiveCurrent.toLowerCase(),
+      if (cleanCurrent.isNotEmpty) cleanCurrent,
+      if (cleanCurrent.isNotEmpty) '@$cleanCurrent',
+    };
+
+    if (isDefaultMode || effectiveCurrent == 'current_user') {
+      aliases.add('current_user');
+      aliases.add('@current_user');
+    }
+
+    if (isDefaultMode && activeUsername != null && activeUsername!.isNotEmpty) {
+      final activeClean = _normalizeKey(activeUsername!);
+      aliases.add(activeUsername!.toLowerCase());
+      if (activeClean.isNotEmpty) {
+        aliases.add(activeClean);
+        aliases.add('@$activeClean');
+      }
+    }
+
+    try {
+      final acc = await getAccountByUsername(effectiveCurrent) ??
+          await getAccountById(effectiveCurrent);
+      if (acc != null) {
+        final accClean = _normalizeKey(acc.username);
+        aliases.add(acc.accountId.toLowerCase());
+        aliases.add(acc.username.toLowerCase());
+        if (accClean.isNotEmpty) {
+          aliases.add(accClean);
+          aliases.add('@$accClean');
+        }
+      }
+    } catch (_) {}
+
+    return aliases;
+  }
+
+  Future<bool> _hasImportedConversation(
+    String currentUserId,
+    String partnerId,
+  ) async {
+    try {
+      await _ensureAuxTables();
+      final userAliases = await _resolveCurrentUserAliases(currentUserId);
+      final partnerClean = _normalizeKey(partnerId);
+      if (userAliases.isEmpty || partnerClean.isEmpty) return false;
+
+      final rows = await db.customSelect(
+        'SELECT owner_user_id FROM imported_conversations WHERE partner_username = ?',
+        variables: [Variable.withString(partnerClean)],
+      ).get();
+
+      for (final row in rows) {
+        final owner = row.read<String>('owner_user_id').toLowerCase();
+        final ownerClean = _normalizeKey(owner);
+        if (userAliases.contains(owner) || userAliases.contains(ownerClean)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Mark a conversation as deleted for [currentUserId] at the current timestamp
+  Future<void> markConversationDeleted(
+    String partnerId, {
+    required String currentUserId,
+  }) async {
+    await _ensureAuxTables();
+    final ownerKey = _normalizeKey(currentUserId);
+    final partnerKey = _normalizeKey(partnerId);
+    if (ownerKey.isEmpty || partnerKey.isEmpty) return;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await db.customStatement(
+      'INSERT OR REPLACE INTO deleted_conversations (owner_user_id, partner_username, deleted_at) VALUES (?, ?, ?)',
+      [ownerKey, partnerKey, nowMs],
+    );
+    await db.customStatement(
+      'DELETE FROM started_conversations WHERE owner_user_id = ? AND partner_username = ?',
+      [ownerKey, partnerKey],
+    );
+  }
+
+  /// Record that [currentUserId] opened a conversation with [partnerId], so it
+  /// stays in their inbox (empty) until the first message is exchanged.
+  Future<void> markConversationStarted(
+    String partnerId, {
+    required String currentUserId,
+  }) async {
+    await _ensureAuxTables();
+    final ownerKey = _normalizeKey(currentUserId);
+    final partnerKey = _normalizeKey(partnerId);
+    if (ownerKey.isEmpty || partnerKey.isEmpty || ownerKey == partnerKey) return;
+    await db.customStatement(
+      'INSERT OR IGNORE INTO started_conversations (owner_user_id, partner_username, started_at) VALUES (?, ?, ?)',
+      [ownerKey, partnerKey, DateTime.now().millisecondsSinceEpoch],
+    );
+  }
+
+  /// Clear any deleted marker for [currentUserId] and [partnerId] (e.g., when restarting chat)
+  Future<void> clearConversationDeleted(
+    String partnerId, {
+    required String currentUserId,
+  }) async {
+    await _ensureAuxTables();
+    final ownerKey = _normalizeKey(currentUserId);
+    final partnerKey = _normalizeKey(partnerId);
+    if (ownerKey.isEmpty || partnerKey.isEmpty) return;
+
+    await db.customStatement(
+      'DELETE FROM deleted_conversations WHERE owner_user_id = ? AND partner_username = ?',
+      [ownerKey, partnerKey],
+    );
+  }
+
+  /// Retrieve the deletion timestamp if [currentUserId] previously deleted the chat with [partnerId]
+  Future<DateTime?> getDeletedConversationTimestamp(
+    String partnerId, {
+    required String currentUserId,
+  }) async {
+    await _ensureAuxTables();
+    final userAliases = await _resolveCurrentUserAliases(currentUserId);
+    final partnerKey = _normalizeKey(partnerId);
+    if (userAliases.isEmpty || partnerKey.isEmpty) return null;
+
+    final rows = await db.customSelect(
+      'SELECT owner_user_id, deleted_at FROM deleted_conversations WHERE partner_username = ?',
+      variables: [Variable.withString(partnerKey)],
+    ).get();
+
+    int? latestMs;
+    for (final row in rows) {
+      final owner = row.read<String>('owner_user_id').toLowerCase();
+      final ownerClean = _normalizeKey(owner);
+      if (userAliases.contains(owner) || userAliases.contains(ownerClean)) {
+        final ms = row.read<int>('deleted_at');
+        if (latestMs == null || ms > latestMs) {
+          latestMs = ms;
+        }
+      }
+    }
+    return latestMs != null ? DateTime.fromMillisecondsSinceEpoch(latestMs) : null;
+  }
+
   /// Ingest shared conversation messages from partner with deduplication (Phase 17)
   ///
   /// Uses [insertAllOnConflictUpdate] so that re-importing messages or partial overlaps
   /// will update existing message rows rather than creating duplicates or throwing errors.
   /// Returns the number of messages processed.
-  Future<int> importSharedMessages(List<ChatMessage> messages) async {
+  Future<int> importSharedMessages(
+    List<ChatMessage> messages, {
+    String? ownerUserId,
+    String? partnerUsername,
+  }) async {
     if (messages.isEmpty) return 0;
     await db.batch((batch) {
       batch.insertAllOnConflictUpdate(
@@ -125,6 +325,22 @@ class LocalDatabase {
         messages.map(_messageToCompanion).toList(),
       );
     });
+
+    if (ownerUserId != null &&
+        ownerUserId.trim().isNotEmpty &&
+        partnerUsername != null &&
+        partnerUsername.trim().isNotEmpty) {
+      await _ensureAuxTables();
+      final ownerKey = _normalizeKey(ownerUserId);
+      final partnerKey = _normalizeKey(partnerUsername);
+      if (ownerKey.isNotEmpty && partnerKey.isNotEmpty) {
+        await db.customStatement(
+          'INSERT OR IGNORE INTO imported_conversations (owner_user_id, partner_username) VALUES (?, ?)',
+          [ownerKey, partnerKey],
+        );
+        await clearConversationDeleted(partnerUsername, currentUserId: ownerUserId);
+      }
+    }
     return messages.length;
   }
 
@@ -136,7 +352,9 @@ class LocalDatabase {
     String partnerId,
     String currentUserId,
   ) {
-    final effectiveCurrent = (currentUserId.isNotEmpty && currentUserId != 'current_user')
+    final isDefaultMode =
+        currentUserId.isEmpty || currentUserId == 'current_user';
+    final effectiveCurrent = !isDefaultMode
         ? currentUserId
         : (activeUsername ?? currentUserId);
 
@@ -165,13 +383,17 @@ class LocalDatabase {
       lowerCurrent,
       atCurrent,
       atLowerCurrent,
-      'current_user',
-      '@current_user',
-      ?activeUsername,
-      if (activeUsername != null) activeUsername!.toLowerCase(),
-      if (activeUsername != null && activeUsername!.startsWith('@'))
+      if (isDefaultMode || effectiveCurrent == 'current_user') 'current_user',
+      if (isDefaultMode || effectiveCurrent == 'current_user') '@current_user',
+      if (isDefaultMode && activeUsername != null) activeUsername!,
+      if (isDefaultMode && activeUsername != null) activeUsername!.toLowerCase(),
+      if (isDefaultMode &&
+          activeUsername != null &&
+          activeUsername!.startsWith('@'))
         activeUsername!.substring(1).toLowerCase(),
-      if (activeUsername != null && !activeUsername!.startsWith('@'))
+      if (isDefaultMode &&
+          activeUsername != null &&
+          !activeUsername!.startsWith('@'))
         '@${activeUsername!.toLowerCase()}',
     };
 
@@ -212,8 +434,10 @@ class LocalDatabase {
       ..limit(limit, offset: offset);
 
     var rows = await query.get();
-    if (rows.isEmpty && offset == 0) {
-      // Fallback for imported shared conversations where current user wasn't an original participant
+    if (rows.isEmpty &&
+        offset == 0 &&
+        await _hasImportedConversation(currentUserId, partnerId)) {
+      // Fallback for imported shared conversations authorized for currentUserId
       final fallbackQuery = db.select(db.messages)
         ..where((tbl) =>
             tbl.senderId.isIn(partnerAliases) |
@@ -241,7 +465,9 @@ class LocalDatabase {
       ..limit(limit, offset: offset);
 
     var rows = await query.get();
-    if (rows.isEmpty && offset == 0) {
+    if (rows.isEmpty &&
+        offset == 0 &&
+        await _hasImportedConversation(currentUserId, partnerId)) {
       final fallbackQuery = db.select(db.messages)
         ..where((tbl) =>
             tbl.senderId.equals(partnerId) |
@@ -257,46 +483,68 @@ class LocalDatabase {
     return rows.map(_rowToMessage).toList();
   }
 
-  /// Retrieve distinct usernames of all partners that have exchanged messages (direct or imported)
+  /// Retrieve distinct usernames of all partners that have exchanged messages with [currentUserId]
+  /// (or were explicitly imported for [currentUserId]).
   Future<List<String>> getDistinctChatPartners({
     required String currentUserId,
   }) async {
-    final effectiveCurrent = (currentUserId.isNotEmpty && currentUserId != 'current_user')
-        ? currentUserId
-        : (activeUsername ?? currentUserId);
-    final cleanCurrent = effectiveCurrent.startsWith('@')
-        ? effectiveCurrent.substring(1)
-        : effectiveCurrent;
-    final atCurrent = '@$cleanCurrent';
-    final currentAliases = {
-      effectiveCurrent,
-      cleanCurrent,
-      atCurrent,
-      'current_user',
-      ?activeUsername,
-      if (activeUsername != null && activeUsername!.startsWith('@'))
-        activeUsername!.substring(1),
-      if (activeUsername != null && !activeUsername!.startsWith('@'))
-        '@${activeUsername!}',
-    };
-
+    final currentAliases = await _resolveCurrentUserAliases(currentUserId);
     final query = db.select(db.messages)
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
 
     final rows = await query.get();
-    final Set<String> partners = {};
-    for (final row in rows) {
-      final s = row.senderId;
-      final r = row.recipientId;
+    final Map<String, String> partnersByClean = {};
 
-      if (!currentAliases.contains(s) && s.isNotEmpty) {
-        partners.add(s);
+    for (final row in rows) {
+      final s = row.senderId.trim();
+      final r = row.recipientId.trim();
+      final sLower = s.toLowerCase();
+      final rLower = r.toLowerCase();
+      final sClean = _normalizeKey(s);
+      final rClean = _normalizeKey(r);
+
+      final sIsMe = currentAliases.contains(sLower) ||
+          (sClean.isNotEmpty && currentAliases.contains(sClean));
+      final rIsMe = currentAliases.contains(rLower) ||
+          (rClean.isNotEmpty && currentAliases.contains(rClean));
+
+      // Only inspect messages where the current user is an actual participant
+      if (!sIsMe && !rIsMe) {
+        continue;
       }
-      if (!currentAliases.contains(r) && r.isNotEmpty) {
-        partners.add(r);
+
+      if (!sIsMe && s.isNotEmpty && sClean.isNotEmpty) {
+        partnersByClean.putIfAbsent(sClean, () => '@$sClean');
+      }
+      if (!rIsMe && r.isNotEmpty && rClean.isNotEmpty) {
+        partnersByClean.putIfAbsent(rClean, () => '@$rClean');
       }
     }
-    return partners.toList();
+
+    // Include conversations explicitly imported via shared bundles for this user
+    try {
+      await _ensureAuxTables();
+      final importedRows = await db.customSelect(
+        'SELECT owner_user_id, partner_username FROM imported_conversations',
+      ).get();
+      final startedRows = await db.customSelect(
+        'SELECT owner_user_id, partner_username FROM started_conversations',
+      ).get();
+      for (final row in [...importedRows, ...startedRows]) {
+        final owner = row.read<String>('owner_user_id').toLowerCase();
+        final ownerClean = _normalizeKey(owner);
+        if (currentAliases.contains(owner) || currentAliases.contains(ownerClean)) {
+          final partnerClean = _normalizeKey(row.read<String>('partner_username'));
+          if (partnerClean.isNotEmpty && !currentAliases.contains(partnerClean)) {
+            partnersByClean.putIfAbsent(partnerClean, () => '@$partnerClean');
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('LocalDatabase: imported/started conversation lookup failed: $e');
+    }
+
+    return partnersByClean.values.toList();
   }
 
   /// Retrieve the single latest message for a partner (direct or imported)
@@ -317,21 +565,23 @@ class LocalDatabase {
       return _rowToMessage(rows.first);
     }
 
-    // Fallback for imported shared conversations
-    final fallbackQuery = db.select(db.messages)
-      ..where((tbl) =>
-          tbl.senderId.equals(partnerId) |
-          tbl.recipientId.equals(partnerId) |
-          tbl.senderId.equals(clean) |
-          tbl.recipientId.equals(clean) |
-          tbl.senderId.equals(atPartner) |
-          tbl.recipientId.equals(atPartner))
-      ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
-      ..limit(1);
+    // Fallback for imported shared conversations authorized for currentUserId
+    if (await _hasImportedConversation(currentUserId, partnerId)) {
+      final fallbackQuery = db.select(db.messages)
+        ..where((tbl) =>
+            tbl.senderId.equals(partnerId) |
+            tbl.recipientId.equals(partnerId) |
+            tbl.senderId.equals(clean) |
+            tbl.recipientId.equals(clean) |
+            tbl.senderId.equals(atPartner) |
+            tbl.recipientId.equals(atPartner))
+        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)])
+        ..limit(1);
 
-    final fallbackRows = await fallbackQuery.get();
-    if (fallbackRows.isNotEmpty) {
-      return _rowToMessage(fallbackRows.first);
+      final fallbackRows = await fallbackQuery.get();
+      if (fallbackRows.isNotEmpty) {
+        return _rowToMessage(fallbackRows.first);
+      }
     }
     return null;
   }
@@ -377,17 +627,20 @@ class LocalDatabase {
       if (rows.isNotEmpty) {
         return rows.map(_rowToMessage).toList();
       }
-      final fallbackQuery = db.select(db.messages)
-        ..where((tbl) =>
-            tbl.senderId.equals(partnerId) |
-            tbl.recipientId.equals(partnerId) |
-            tbl.senderId.equals(clean) |
-            tbl.recipientId.equals(clean) |
-            tbl.senderId.equals(atPartner) |
-            tbl.recipientId.equals(atPartner))
-        ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
-      final fallbackRows = await fallbackQuery.get();
-      return fallbackRows.map(_rowToMessage).toList();
+      if (await _hasImportedConversation(currentUserId, partnerId)) {
+        final fallbackQuery = db.select(db.messages)
+          ..where((tbl) =>
+              tbl.senderId.equals(partnerId) |
+              tbl.recipientId.equals(partnerId) |
+              tbl.senderId.equals(clean) |
+              tbl.recipientId.equals(clean) |
+              tbl.senderId.equals(atPartner) |
+              tbl.recipientId.equals(atPartner))
+          ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
+        final fallbackRows = await fallbackQuery.get();
+        return fallbackRows.map(_rowToMessage).toList();
+      }
+      return <ChatMessage>[];
     });
   }
 
@@ -407,7 +660,8 @@ class LocalDatabase {
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
 
     var rows = await q.get();
-    if (rows.isEmpty) {
+    if (rows.isEmpty &&
+        await _hasImportedConversation(currentUserId, partnerId)) {
       final fallbackQ = db.select(db.messages)
         ..where((tbl) =>
             (tbl.senderId.equals(partnerId) |
@@ -528,13 +782,18 @@ class LocalDatabase {
   }) async {
     final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
     final atPartner = '@$clean';
+    final isImported = await _hasImportedConversation(currentUserId, partnerId);
 
     final count = await (db.update(db.messages)
-          ..where((tbl) =>
-              (tbl.senderId.equals(partnerId) |
-                  tbl.senderId.equals(clean) |
-                  tbl.senderId.equals(atPartner)) &
-              tbl.status.equals(MessageStatus.read.name).not()))
+          ..where((tbl) {
+            final senderMatch = tbl.senderId.equals(partnerId) |
+                tbl.senderId.equals(clean) |
+                tbl.senderId.equals(atPartner);
+            final base = senderMatch & tbl.status.equals(MessageStatus.read.name).not();
+            return isImported
+                ? base
+                : (base & _conversationFilter(tbl, partnerId, currentUserId));
+          }))
         .write(MessagesCompanion(status: Value(MessageStatus.read.name)));
     return count;
   }
@@ -550,7 +809,9 @@ class LocalDatabase {
     final count = await (db.delete(db.messages)
           ..where((tbl) => _conversationFilter(tbl, partnerId, currentUserId)))
         .go();
-    if (count == 0) {
+
+    final isImported = await _hasImportedConversation(currentUserId, partnerId);
+    if (count == 0 && isImported) {
       await (db.delete(db.messages)
             ..where((tbl) =>
                 tbl.senderId.equals(partnerId) |
@@ -560,6 +821,26 @@ class LocalDatabase {
                 tbl.senderId.equals(atPartner) |
                 tbl.recipientId.equals(atPartner)))
           .go();
+    }
+
+    if (isImported) {
+      await _ensureAuxTables();
+      final userAliases = await _resolveCurrentUserAliases(currentUserId);
+      final partnerKey = _normalizeKey(partnerId);
+      final rows = await db.customSelect(
+        'SELECT owner_user_id FROM imported_conversations WHERE partner_username = ?',
+        variables: [Variable.withString(partnerKey)],
+      ).get();
+      for (final row in rows) {
+        final owner = row.read<String>('owner_user_id').toLowerCase();
+        final ownerClean = _normalizeKey(owner);
+        if (userAliases.contains(owner) || userAliases.contains(ownerClean)) {
+          await db.customStatement(
+            'DELETE FROM imported_conversations WHERE owner_user_id = ? AND partner_username = ?',
+            [row.read<String>('owner_user_id'), partnerKey],
+          );
+        }
+      }
     }
   }
 
@@ -577,20 +858,23 @@ class LocalDatabase {
     final count = result ?? 0;
     if (count > 0) return count;
 
-    // Fallback for imported shared conversations
-    final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
-    final atPartner = '@$clean';
-    final fallbackQuery = db.selectOnly(db.messages)
-      ..addColumns([countExp])
-      ..where(db.messages.senderId.equals(partnerId) |
-          db.messages.recipientId.equals(partnerId) |
-          db.messages.senderId.equals(clean) |
-          db.messages.recipientId.equals(clean) |
-          db.messages.senderId.equals(atPartner) |
-          db.messages.recipientId.equals(atPartner));
+    if (await _hasImportedConversation(currentUserId, partnerId)) {
+      // Fallback for imported shared conversations
+      final clean = partnerId.startsWith('@') ? partnerId.substring(1) : partnerId;
+      final atPartner = '@$clean';
+      final fallbackQuery = db.selectOnly(db.messages)
+        ..addColumns([countExp])
+        ..where(db.messages.senderId.equals(partnerId) |
+            db.messages.recipientId.equals(partnerId) |
+            db.messages.senderId.equals(clean) |
+            db.messages.recipientId.equals(clean) |
+            db.messages.senderId.equals(atPartner) |
+            db.messages.recipientId.equals(atPartner));
 
-    final fallbackResult = await fallbackQuery.map((row) => row.read(countExp)).getSingle();
-    return fallbackResult ?? 0;
+      final fallbackResult = await fallbackQuery.map((row) => row.read(countExp)).getSingle();
+      return fallbackResult ?? 0;
+    }
+    return 0;
   }
 
   // ==================== USER ACCOUNT CONVERSIONS & CRUD ====================
@@ -832,11 +1116,31 @@ class LocalDatabase {
         );
   }
 
+  Future<Set<String>> _resolveLoveConnectionUserIds(String userId) async {
+    final ids = <String>{userId};
+    try {
+      final acc = await getAccountByUsername(userId) ??
+          await getAccountById(userId);
+      if (acc != null) {
+        ids.add(acc.accountId);
+        ids.add(acc.username);
+        final clean = _normalizeKey(acc.username);
+        if (clean.isNotEmpty) {
+          ids.add(clean);
+          ids.add('@$clean');
+        }
+      }
+    } catch (_) {}
+    return ids;
+  }
+
   /// Retrieve the active Love Connection for a user (or the single device connection)
   Future<LoveConnection?> getLoveConnection({String? userId}) async {
-    final query = db.select(db.loveConnections);
+    final query = db.select(db.loveConnections)
+      ..orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
     if (userId != null && userId.isNotEmpty) {
-      query.where((tbl) => tbl.userId.equals(userId));
+      final ids = await _resolveLoveConnectionUserIds(userId);
+      query.where((tbl) => tbl.userId.isIn(ids));
     }
     query.limit(1);
     final rows = await query.get();
@@ -846,9 +1150,16 @@ class LocalDatabase {
 
   /// Reactive stream of the active Love Connection
   Stream<LoveConnection?> watchLoveConnection({String? userId}) {
-    final query = db.select(db.loveConnections);
+    final query = db.select(db.loveConnections)
+      ..orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
     if (userId != null && userId.isNotEmpty) {
-      query.where((tbl) => tbl.userId.equals(userId));
+      final clean = _normalizeKey(userId);
+      final syncIds = <String>{
+        userId,
+        if (clean.isNotEmpty) clean,
+        if (clean.isNotEmpty) '@$clean',
+      };
+      query.where((tbl) => tbl.userId.isIn(syncIds));
     }
     query.limit(1);
     return query.watch().map((rows) {
@@ -920,11 +1231,22 @@ class LocalDatabase {
   }) async {
     final effectiveCurrent = (currentUserId != null && currentUserId.isNotEmpty && currentUserId != 'current_user')
         ? currentUserId
-        : (activeUsername ?? currentUserId ?? 'current_user');
+        : (activeUsername ?? currentUserId);
+    final cleanPartner = _normalizeKey(partnerUsername);
     final query = db.select(db.messages)
-      ..where((tbl) =>
-          _conversationFilter(tbl, partnerUsername, effectiveCurrent) &
-          tbl.mediaData.isNotNull())
+      ..where((tbl) {
+        if (effectiveCurrent == null || effectiveCurrent.isEmpty) {
+          final partnerFilter = tbl.senderId.equals(partnerUsername) |
+              tbl.recipientId.equals(partnerUsername) |
+              tbl.senderId.equals(cleanPartner) |
+              tbl.recipientId.equals(cleanPartner) |
+              tbl.senderId.equals('@$cleanPartner') |
+              tbl.recipientId.equals('@$cleanPartner');
+          return partnerFilter & tbl.mediaData.isNotNull();
+        }
+        return _conversationFilter(tbl, partnerUsername, effectiveCurrent) &
+            tbl.mediaData.isNotNull();
+      })
       ..orderBy([(tbl) => OrderingTerm.desc(tbl.timestamp)]);
     final rows = await query.get();
     return rows
@@ -1015,6 +1337,8 @@ class LocalDatabase {
 
   /// Close the database
   Future<void> close() async {
+    _auxTablesDb = null;
+    activeUsername = null;
     await _db?.close();
     _db = null;
   }

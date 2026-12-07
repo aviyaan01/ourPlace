@@ -26,8 +26,14 @@ abstract class EncryptionService {
   /// Whether cryptographic keys have been generated and configured for the active session
   Future<bool> hasKeysConfigured();
 
-  /// Securely purge stored keys for the current session (used during sign-out)
+  /// Permanently destroy the stored identity keys for the current user.
+  /// Only for account deletion: messages encrypted to the old key become unreadable.
   Future<void> clearKeys();
+
+  /// Drop the in-memory keys for the active session (used during sign-out).
+  /// The identity keypair stays in secure storage so the same keys are restored
+  /// on the next login and existing conversations remain decryptable.
+  Future<void> unloadKeys();
 }
 
 /// Production implementation of [EncryptionService] utilizing X25519 ECDH,
@@ -258,6 +264,13 @@ class StandardE2EEEncryptionService implements EncryptionService {
     _cachedPublicKeyBase64 = null;
     _activeUserId = null;
   }
+
+  @override
+  Future<void> unloadKeys() async {
+    _cachedKeyPair = null;
+    _cachedPublicKeyBase64 = null;
+    _activeUserId = null;
+  }
 }
 
 /// Fallback / mock implementation of [EncryptionService] for testing environments
@@ -296,4 +309,7 @@ class NoOpEncryptionService implements EncryptionService {
 
   @override
   Future<void> clearKeys() async {}
+
+  @override
+  Future<void> unloadKeys() async {}
 }

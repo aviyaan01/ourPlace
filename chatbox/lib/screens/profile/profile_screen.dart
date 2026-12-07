@@ -50,6 +50,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final ConversationSharingService _conversationSharingService;
   bool _biometricsEnabled = false;
   bool _biometricsAvailable = false;
+
+  /// Optional app lock: on exactly when a passcode is configured.
+  bool _appLockEnabled = false;
   late final RealtimeService _realtimeService;
   late final NotificationService _notificationService;
   bool _presenceSharingEnabled = true;
@@ -61,9 +64,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
-    _loveConnectionService = widget.loveConnectionService ??
-        InMemoryLoveConnectionService();
-    _conversationSharingService = widget.conversationSharingService ??
+    _loveConnectionService =
+        widget.loveConnectionService ?? InMemoryLoveConnectionService();
+    _conversationSharingService =
+        widget.conversationSharingService ??
         InMemoryConversationSharingService();
     _realtimeService = widget.realtimeService ?? DefaultRealtimeService();
     _notificationService =
@@ -118,10 +122,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _loadSecuritySettings() async {
     if (widget.appLockService != null) {
+      final lockEnabled = await widget.appLockService!.isPasscodeConfigured();
       final avail = await widget.appLockService!.isBiometricsAvailable();
       final enabled = await widget.appLockService!.isBiometricsEnabled();
       if (mounted) {
         setState(() {
+          _appLockEnabled = lockEnabled;
           _biometricsAvailable = avail;
           _biometricsEnabled = enabled;
         });
@@ -172,13 +178,64 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  /// Turn the optional app lock on (set up a passcode) or off (confirm the
+  /// current passcode, then remove it).
+  void _handleToggleAppLock(bool enable) {
+    final lock = widget.appLockService;
+    if (lock == null) return;
+
+    if (enable) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (routeContext) => PasscodeSetupScreen(
+            appLockService: lock,
+            onSetupComplete: () {
+              Navigator.of(routeContext).pop();
+              _loadSecuritySettings();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('App lock turned on'),
+                  backgroundColor: Color(0xFF2E2E2E),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (routeContext) => AppLockScreen(
+          appLockService: lock,
+          mode: AppLockMode.verifyCurrent,
+          autoPromptBiometrics: false,
+          onVerified: (verified) async {
+            if (!verified) return;
+            Navigator.of(routeContext).pop();
+            await lock.clearPasscode();
+            await _loadSecuritySettings();
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('App lock turned off'),
+                backgroundColor: Color(0xFF2E2E2E),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   void _handleLockNow() {
     widget.appLockService?.lockApp();
     Navigator.of(context).pop();
   }
 
   void _handleViewRecoveryKey() {
-    if (widget.appLockService != null) {
+    if (widget.appLockService != null && _appLockEnabled) {
       Navigator.of(context).push(
         MaterialPageRoute(
           builder: (context) => AppLockScreen(
@@ -200,7 +257,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _showRecoveryKeyBottomSheet() {
-    String currentKey = widget.authRepository?.lastRegisteredRecoveryKey ??
+    String currentKey =
+        widget.authRepository?.lastRegisteredRecoveryKey ??
         RecoveryKeyUtils.generateMnemonic();
 
     showModalBottomSheet(
@@ -267,7 +325,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         runSpacing: 8,
                         children: List.generate(words.length, (index) {
                           return Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
                             decoration: BoxDecoration(
                               color: const Color(0xFF383838),
                               borderRadius: BorderRadius.circular(10),
@@ -290,8 +351,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () async {
-                              final newKey = RecoveryKeyUtils.generateMnemonic();
-                              final username = widget.currentUser?.username ?? '@alex';
+                              final newKey =
+                                  RecoveryKeyUtils.generateMnemonic();
+                              final username =
+                                  widget.currentUser?.username ?? '';
                               if (widget.authRepository != null) {
                                 await widget.authRepository!.setRecoveryKey(
                                   username: username,
@@ -304,20 +367,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
-                                    content: Text('Generated and saved new recovery key'),
+                                    content: Text(
+                                      'Generated and saved new recovery key',
+                                    ),
                                     backgroundColor: Color(0xFF2E2E2E),
                                   ),
                                 );
                               }
                             },
-                            icon: const Icon(Icons.refresh, color: Colors.white70, size: 16),
+                            icon: const Icon(
+                              Icons.refresh,
+                              color: Colors.white70,
+                              size: 16,
+                            ),
                             label: const Text(
                               'Regenerate',
-                              style: TextStyle(color: Colors.white, fontSize: 13),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                              ),
                             ),
                             style: OutlinedButton.styleFrom(
                               side: const BorderSide(color: Color(0xFF444444)),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
                             ),
                           ),
                         ),
@@ -325,22 +399,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Expanded(
                           child: ElevatedButton.icon(
                             onPressed: () {
-                              Clipboard.setData(ClipboardData(text: currentKey));
+                              Clipboard.setData(
+                                ClipboardData(text: currentKey),
+                              );
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
-                                  content: Text('Recovery phrase copied to clipboard'),
+                                  content: Text(
+                                    'Recovery phrase copied to clipboard',
+                                  ),
                                   backgroundColor: Color(0xFF2E2E2E),
                                 ),
                               );
                             },
-                            icon: const Icon(Icons.copy, color: Colors.black, size: 16),
+                            icon: const Icon(
+                              Icons.copy,
+                              color: Colors.black,
+                              size: 16,
+                            ),
                             label: const Text(
                               'Copy Phrase',
-                              style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
+                              style: TextStyle(
+                                color: Colors.black,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
                             ),
                           ),
                         ),
@@ -370,7 +458,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             return SizedBox(
               height: MediaQuery.of(context).size.height * 0.7,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20.0,
+                  vertical: 16.0,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -409,7 +500,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         builder: (context, snapshot) {
                           if (!snapshot.hasData) {
                             return const Center(
-                              child: CircularProgressIndicator(color: Colors.white),
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                              ),
                             );
                           }
                           final logs = snapshot.data!;
@@ -417,14 +510,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             return const Center(
                               child: Text(
                                 'No security events recorded yet.',
-                                style: TextStyle(color: Colors.white38, fontSize: 13),
+                                style: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 13,
+                                ),
                               ),
                             );
                           }
 
                           return ListView.separated(
                             itemCount: logs.length,
-                            separatorBuilder: (context, index) => const Divider(color: Color(0xFF2E2E2E), height: 1),
+                            separatorBuilder: (context, index) => const Divider(
+                              color: Color(0xFF2E2E2E),
+                              height: 1,
+                            ),
 
                             itemBuilder: (context, index) {
                               final log = logs[index];
@@ -433,23 +532,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               final badgeColor = isCritical
                                   ? Colors.redAccent
                                   : isWarning
-                                      ? Colors.orangeAccent
-                                      : const Color(0xFF4CAF50);
+                                  ? Colors.orangeAccent
+                                  : const Color(0xFF4CAF50);
 
                               return Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 10.0),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10.0,
+                                ),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
                                       decoration: BoxDecoration(
-                                        color: badgeColor.withValues(alpha: 0.15),
+                                        color: badgeColor.withValues(
+                                          alpha: 0.15,
+                                        ),
                                         borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+                                        border: Border.all(
+                                          color: badgeColor.withValues(
+                                            alpha: 0.4,
+                                          ),
+                                        ),
                                       ),
                                       child: Text(
-                                        log.eventType.replaceAll('_', ' ').toUpperCase(),
+                                        log.eventType
+                                            .replaceAll('_', ' ')
+                                            .toUpperCase(),
                                         style: TextStyle(
                                           color: badgeColor,
                                           fontSize: 10,
@@ -460,16 +572,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     const SizedBox(width: 12),
                                     Expanded(
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             log.details,
-                                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                            ),
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
                                             log.formattedTime,
-                                            style: const TextStyle(color: Colors.white38, fontSize: 11),
+                                            style: const TextStyle(
+                                              color: Colors.white38,
+                                              fontSize: 11,
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -492,7 +611,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         },
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(color: Color(0xFF444444)),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                          ),
                         ),
                         child: const Text(
                           'Clear Audit Log',
@@ -512,9 +633,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final username = widget.currentUser?.username ?? '@alex';
+    final username = widget.currentUser?.username ?? '';
     final initial = username.length > 1 ? username[1].toUpperCase() : 'A';
-
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -597,8 +717,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 20),
 
-
-
               /// Security & App Lock Card (Phase 8)
               if (widget.appLockService != null) ...[
                 Container(
@@ -613,7 +731,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       const Row(
                         children: [
-                          Icon(Icons.lock_outline_rounded, color: Colors.white, size: 20),
+                          Icon(
+                            Icons.lock_outline_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                           SizedBox(width: 8),
                           Text(
                             'Security & App Lock',
@@ -629,65 +751,113 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Passcode Status',
-                                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
-                              ),
-                              SizedBox(height: 2),
-                              Text(
-                                'Active • Protected locally',
-                                style: TextStyle(color: Color(0xFF4CAF50), fontSize: 12.5),
-                              ),
-                            ],
-                          ),
-                          TextButton(
-                            onPressed: _handleChangePasscode,
-                            child: const Text(
-                              'Change',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'App Lock',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _appLockEnabled
+                                      ? 'On • Passcode after reopening or 5 min away'
+                                      : 'Off • Opens straight to your chats',
+                                  style: TextStyle(
+                                    color: _appLockEnabled
+                                        ? const Color(0xFF4CAF50)
+                                        : AppTheme.textSecondary,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                      const Divider(color: Color(0xFF333333), height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Biometric Unlock',
-                                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                _biometricsAvailable
-                                    ? (_biometricsEnabled ? 'Enabled (Fingerprint / Face)' : 'Disabled')
-                                    : 'Not available on this device',
-                                style: TextStyle(
-                                  color: _biometricsAvailable ? AppTheme.textSecondary : Colors.white38,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                            ],
-                          ),
                           Switch(
-                            value: _biometricsEnabled,
+                            key: const ValueKey('app_lock_switch'),
+                            value: _appLockEnabled,
                             activeThumbColor: Colors.white,
                             activeTrackColor: const Color(0xFF555555),
-                            onChanged: _biometricsAvailable
-                                ? (val) async {
-                                    setState(() => _biometricsEnabled = val);
-                                    await widget.appLockService!.setBiometricsEnabled(val);
-                                  }
-                                : null,
+                            onChanged: _handleToggleAppLock,
                           ),
                         ],
                       ),
+                      if (_appLockEnabled) ...[
+                        const Divider(color: Color(0xFF333333), height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Passcode',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _handleChangePasscode,
+                              child: const Text(
+                                'Change',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(color: Color(0xFF333333), height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Biometric Unlock',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _biometricsAvailable
+                                      ? (_biometricsEnabled
+                                            ? 'Enabled (Fingerprint / Face)'
+                                            : 'Disabled')
+                                      : 'Not available on this device',
+                                  style: TextStyle(
+                                    color: _biometricsAvailable
+                                        ? AppTheme.textSecondary
+                                        : Colors.white38,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Switch(
+                              value: _biometricsEnabled,
+                              activeThumbColor: Colors.white,
+                              activeTrackColor: const Color(0xFF555555),
+                              onChanged: _biometricsAvailable
+                                  ? (val) async {
+                                      setState(() => _biometricsEnabled = val);
+                                      await widget.appLockService!
+                                          .setBiometricsEnabled(val);
+                                    }
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ],
                       const Divider(color: Color(0xFF333333), height: 24),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -697,12 +867,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             children: [
                               Text(
                                 'Account Recovery Key',
-                                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                               SizedBox(height: 2),
                               Text(
                                 '12-word offline backup',
-                                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                                style: TextStyle(
+                                  color: AppTheme.textSecondary,
+                                  fontSize: 12.5,
+                                ),
                               ),
                             ],
                           ),
@@ -710,7 +887,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             onPressed: _handleViewRecoveryKey,
                             child: const Text(
                               'View / Backup',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
@@ -724,12 +904,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             children: [
                               Text(
                                 'Security Audit Log',
-                                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                               SizedBox(height: 2),
                               Text(
                                 'Device-local event logs',
-                                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                                style: TextStyle(
+                                  color: AppTheme.textSecondary,
+                                  fontSize: 12.5,
+                                ),
                               ),
                             ],
                           ),
@@ -737,35 +924,46 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             onPressed: _handleViewAuditLog,
                             child: const Text(
                               'View Log',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
                       ),
-                      const Divider(color: Color(0xFF333333), height: 24),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 42,
-                        child: OutlinedButton.icon(
-                          onPressed: _handleLockNow,
-                          icon: const Icon(Icons.lock, color: Colors.white70, size: 16),
-                          label: const Text(
-                            'Lock App Now',
-                            style: TextStyle(color: Colors.white, fontSize: 13.5),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Color(0xFF444444)),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
+                      if (_appLockEnabled)
+                        const Divider(color: Color(0xFF333333), height: 24),
+                      if (_appLockEnabled)
+                        SizedBox(
+                          width: double.infinity,
+                          height: 42,
+                          child: OutlinedButton.icon(
+                            onPressed: _handleLockNow,
+                            icon: const Icon(
+                              Icons.lock,
+                              color: Colors.white70,
+                              size: 16,
+                            ),
+                            label: const Text(
+                              'Lock App Now',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF444444)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 20),
-
               ],
 
               /// Love Connection Card (Phase 16)
@@ -799,18 +997,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const SizedBox(height: 4),
                       const Text(
                         'Zero Telemetry • You control what your partner sees',
-                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
                           'Share Online Status & Last Seen',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         subtitle: const Text(
                           'When disabled, you appear permanently offline to your partner.',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         value: _presenceSharingEnabled,
                         activeThumbColor: const Color(0xFF00E676),
@@ -826,11 +1034,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
                           'Share Typing Indicator',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         subtitle: const Text(
                           'When disabled, partner will not see "typing..." when you write.',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         value: _typingSharingEnabled,
                         activeThumbColor: const Color(0xFFFF80AB),
@@ -859,7 +1074,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       const Row(
                         children: [
-                          Icon(Icons.notifications_active_outlined, color: Colors.white, size: 20),
+                          Icon(
+                            Icons.notifications_active_outlined,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                           SizedBox(width: 8),
                           Text(
                             'Notifications & Privacy (Phase 14)',
@@ -874,18 +1093,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const SizedBox(height: 4),
                       const Text(
                         'Zero Plaintext • Silent wake-up pings & lock screen privacy',
-                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
                           'Push Notifications',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         subtitle: const Text(
                           'Allow silent wake-up signals when the app is in background.',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         value: _notificationsEnabled,
                         activeThumbColor: const Color(0xFF00E676),
@@ -901,11 +1130,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
                           'Discreet Mode',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         subtitle: const Text(
                           'Hide sender & message preview on lock screen. Displays "New private message".',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         value: _discreetModeEnabled,
                         activeThumbColor: const Color(0xFFFFB300),
@@ -921,11 +1157,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
                           'Sound & Haptics',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         subtitle: const Text(
                           'Play discrete alert sound and subtle vibration on new messages.',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
                         ),
                         value: _soundEnabled,
                         activeThumbColor: Colors.white70,
@@ -942,10 +1185,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         height: 42,
                         child: OutlinedButton.icon(
                           onPressed: _handleTestNotification,
-                          icon: const Icon(Icons.notifications_none_rounded, color: Colors.white70, size: 16),
+                          icon: const Icon(
+                            Icons.notifications_none_rounded,
+                            color: Colors.white70,
+                            size: 16,
+                          ),
                           label: const Text(
                             'Test Private Notification',
-                            style: TextStyle(color: Colors.white, fontSize: 13.5),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                            ),
                           ),
                           style: OutlinedButton.styleFrom(
                             side: const BorderSide(color: Color(0xFF444444)),
@@ -974,7 +1224,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.shield_outlined, color: Colors.white70, size: 18),
+                        Icon(
+                          Icons.shield_outlined,
+                          color: Colors.white70,
+                          size: 18,
+                        ),
                         SizedBox(width: 8),
                         Text(
                           'Privacy Guarantee',
@@ -1014,7 +1268,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       widget.appLockService?.lockApp();
                       await widget.authRepository!.signOut();
                     },
-                    icon: const Icon(Icons.logout, color: Colors.white70, size: 18),
+                    icon: const Icon(
+                      Icons.logout,
+                      color: Colors.white70,
+                      size: 18,
+                    ),
                     label: const Text(
                       'Sign Out',
                       style: TextStyle(
@@ -1041,10 +1299,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   /// Love Connection Card Component (Phase 16)
   Widget _buildLoveConnectionCard() {
     final currentUserId = widget.currentUser?.id ?? 'current_user';
-    final currentUsername = widget.currentUser?.username ?? '@alex';
+    final currentUsername = widget.currentUser?.username ?? '';
 
     return StreamBuilder<LoveConnection?>(
-      stream: _loveConnectionService.watchLoveConnection(currentUserId: currentUserId),
+      stream: _loveConnectionService.watchLoveConnection(
+        currentUserId: currentUserId,
+      ),
       builder: (context, snapshot) {
         final conn = snapshot.data;
         final isConnected = conn != null && conn.isConnected;
@@ -1074,7 +1334,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 children: [
                   Row(
                     children: [
-                      Text(isConnected ? '❤️' : '🤍', style: const TextStyle(fontSize: 18)),
+                      Text(
+                        isConnected ? '❤️' : '🤍',
+                        style: const TextStyle(fontSize: 18),
+                      ),
                       const SizedBox(width: 8),
                       const Text(
                         'Love Connection',
@@ -1087,29 +1350,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ],
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: isConnected
                           ? Colors.pinkAccent.withValues(alpha: 0.2)
                           : isPendingSent || isPendingReceived
-                              ? Colors.amberAccent.withValues(alpha: 0.15)
-                              : Colors.white10,
+                          ? Colors.amberAccent.withValues(alpha: 0.15)
+                          : Colors.white10,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       isConnected
                           ? 'CONNECTED'
                           : isPendingSent
-                              ? 'INVITATION SENT'
-                              : isPendingReceived
-                                  ? 'REQUEST RECEIVED'
-                                  : '0 OF 1 ACTIVE',
+                          ? 'INVITATION SENT'
+                          : isPendingReceived
+                          ? 'REQUEST RECEIVED'
+                          : '0 OF 1 ACTIVE',
                       style: TextStyle(
                         color: isConnected
                             ? const Color(0xFFFF6B81)
                             : isPendingSent || isPendingReceived
-                                ? Colors.amberAccent
-                                : Colors.white60,
+                            ? Colors.amberAccent
+                            : Colors.white60,
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 0.6,
@@ -1126,7 +1392,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     CircleAvatar(
                       radius: 20,
-                      backgroundColor: const Color(0xFFFF6B81).withValues(alpha: 0.2),
+                      backgroundColor: const Color(
+                        0xFFFF6B81,
+                      ).withValues(alpha: 0.2),
                       child: const Text('💕', style: TextStyle(fontSize: 18)),
                     ),
                     const SizedBox(width: 12),
@@ -1176,14 +1444,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         SizedBox(height: 2),
                         Text(
                           'Display couple badge on identity',
-                          style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12),
+                          style: TextStyle(
+                            color: Color(0xFFAAAAAA),
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     ),
                     Switch(
                       value: conn.isVisibleOnProfile,
                       activeThumbColor: Colors.pinkAccent,
-                      activeTrackColor: Colors.pinkAccent.withValues(alpha: 0.4),
+                      activeTrackColor: Colors.pinkAccent.withValues(
+                        alpha: 0.4,
+                      ),
                       onChanged: (val) async {
                         await _loveConnectionService.setVisibilityOnProfile(
                           val,
@@ -1200,21 +1473,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   width: double.infinity,
                   height: 40,
                   child: ElevatedButton.icon(
-                    icon: const Icon(Icons.favorite_rounded, color: Colors.white, size: 16),
+                    icon: const Icon(
+                      Icons.favorite_rounded,
+                      color: Colors.white,
+                      size: 16,
+                    ),
                     label: const Text(
                       'Open Couple Space ❤️',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFFF4081),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
                     onPressed: () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => CoupleMilestonesScreen(
                             loveConnection: conn,
-                            chatRepository: widget.chatRepository ?? LocalChatRepository(),
+                            chatRepository:
+                                widget.chatRepository ?? LocalChatRepository(),
                             currentUsername: currentUsername,
                           ),
                         ),
@@ -1229,14 +1513,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   width: double.infinity,
                   height: 40,
                   child: ElevatedButton.icon(
-                    icon: const Icon(Icons.download_rounded, color: Colors.black, size: 16),
+                    icon: const Icon(
+                      Icons.download_rounded,
+                      color: Colors.black,
+                      size: 16,
+                    ),
                     label: const Text(
                       'Redeem Partner\'s Love Code',
-                      style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
+                      style: TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.pinkAccent,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
                     onPressed: () {
                       ClaimLoveCodeDialog.show(
@@ -1256,16 +1550,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   width: double.infinity,
                   height: 40,
                   child: OutlinedButton.icon(
-                    icon: const Icon(Icons.link_off_rounded, color: Colors.white70, size: 16),
+                    icon: const Icon(
+                      Icons.link_off_rounded,
+                      color: Colors.white70,
+                      size: 16,
+                    ),
                     label: const Text(
                       'Disconnect Love Partner',
                       style: TextStyle(color: Colors.white70, fontSize: 13),
                     ),
                     style: OutlinedButton.styleFrom(
                       side: const BorderSide(color: Color(0xFF555555)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
-                    onPressed: () => _confirmUnlinkLoveConnection(currentUserId, currentUsername),
+                    onPressed: () => _confirmUnlinkLoveConnection(
+                      currentUserId,
+                      currentUsername,
+                    ),
                   ),
                 ),
               ] else if (isPendingSent) ...[
@@ -1287,16 +1590,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     },
                     style: OutlinedButton.styleFrom(
                       side: const BorderSide(color: Color(0xFF555555)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
                     ),
-                    child: const Text('Cancel Request', style: TextStyle(color: Colors.white70)),
+                    child: const Text(
+                      'Cancel Request',
+                      style: TextStyle(color: Colors.white70),
+                    ),
                   ),
                 ),
               ] else if (isPendingReceived) ...[
                 // Request Received
                 Text(
                   '${conn.partnerUsername} wants to establish a Love Connection with you! ❤️',
-                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -1306,7 +1618,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.pinkAccent,
                           foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
                         ),
                         onPressed: () async {
                           await _loveConnectionService.acceptConnectionRequest(
@@ -1315,7 +1629,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             currentUsername: currentUsername,
                           );
                         },
-                        child: const Text('Accept ❤️', style: TextStyle(fontWeight: FontWeight.bold)),
+                        child: const Text(
+                          'Accept ❤️',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1327,7 +1644,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           currentUsername: currentUsername,
                         );
                       },
-                      child: const Text('Decline', style: TextStyle(color: Colors.white60)),
+                      child: const Text(
+                        'Decline',
+                        style: TextStyle(color: Colors.white60),
+                      ),
                     ),
                   ],
                 ),
@@ -1345,14 +1665,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     icon: const Text('❤️', style: TextStyle(fontSize: 16)),
                     label: const Text(
                       'Connect with Partner',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.white,
                       foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
                     ),
-                    onPressed: () => _showConnectPartnerDialog(currentUserId, currentUsername),
+                    onPressed: () => _showConnectPartnerDialog(
+                      currentUserId,
+                      currentUsername,
+                    ),
                   ),
                 ),
               ],
@@ -1370,7 +1698,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF242424),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Connect with Partner', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        title: const Text(
+          'Connect with Partner',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1393,7 +1724,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 decoration: const InputDecoration(
                   border: InputBorder.none,
                   prefixText: '@',
-                  prefixStyle: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  prefixStyle: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
                   hintText: 'partner_username',
                   hintStyle: TextStyle(color: Colors.white38),
                 ),
@@ -1404,13 +1738,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: Colors.white54),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.pinkAccent,
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
             ),
             onPressed: () async {
               final text = controller.text.trim();
@@ -1425,7 +1764,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text('Love Connection request sent to @$text! ❤️'),
+                      content: Text(
+                        'Love Connection request sent to @$text! ❤️',
+                      ),
                       backgroundColor: const Color(0xFF2E2428),
                     ),
                   );
@@ -1433,7 +1774,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(e.toString()), backgroundColor: Colors.redAccent),
+                    SnackBar(
+                      content: Text(e.toString()),
+                      backgroundColor: Colors.redAccent,
+                    ),
                   );
                 }
               }
@@ -1445,13 +1789,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ).whenComplete(() => controller.dispose());
   }
 
-  void _confirmUnlinkLoveConnection(String currentUserId, String currentUsername) {
+  void _confirmUnlinkLoveConnection(
+    String currentUserId,
+    String currentUsername,
+  ) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF242424),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Disconnect Partner?', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        title: const Text(
+          'Disconnect Partner?',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
         content: const Text(
           'Are you sure you want to disconnect? Your device\'s local chat history will remain completely safe on your phone, but couple features will be paused.',
           style: TextStyle(color: Colors.white70, fontSize: 13),
@@ -1459,13 +1809,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Keep Connected', style: TextStyle(color: Colors.white54)),
+            child: const Text(
+              'Keep Connected',
+              style: TextStyle(color: Colors.white54),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.redAccent,
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
             ),
             onPressed: () async {
               Navigator.of(ctx).pop();
@@ -1475,7 +1830,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               );
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Love Connection unlinked.'), backgroundColor: Color(0xFF383838)),
+                  const SnackBar(
+                    content: Text('Love Connection unlinked.'),
+                    backgroundColor: Color(0xFF383838),
+                  ),
                 );
               }
             },

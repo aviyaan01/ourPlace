@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:chatbox/main.dart';
+import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/models/user.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/services/app_lock_service.dart';
 import 'package:chatbox/screens/auth/app_lock_screen.dart';
 import 'package:chatbox/screens/auth/auth_screen.dart';
-import 'package:chatbox/screens/auth/passcode_setup_screen.dart';
 import 'package:chatbox/screens/home_screen.dart';
 
 /// Entryway gate that coordinates account session and local device lock state.
@@ -18,11 +18,15 @@ class AuthGate extends StatefulWidget {
   final ChatRepository? chatRepository;
   final AppLockService? appLockService;
 
+  /// Background time after which the passcode lock re-engages.
+  final Duration lockGracePeriod;
+
   const AuthGate({
     super.key,
     this.authRepository,
     this.chatRepository,
     this.appLockService,
+    this.lockGracePeriod = AppConstants.appLockGracePeriod,
   });
 
   @override
@@ -33,15 +37,18 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   late AuthRepository _authRepository;
   late AppLockService _appLockService;
   late ChatRepository _chatRepository;
+  late Stream<User?> _authStream;
   StreamSubscription<bool>? _lockStateSub;
   bool? _isPasscodeConfigured;
   String? _lastUserId;
+  DateTime? _backgroundedAt;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _resolveDependencies();
+    _authStream = _authRepository.authStateChanges;
     _refreshPasscodeStatus();
     _subscribeLockState();
   }
@@ -51,8 +58,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     super.didChangeDependencies();
     final appScope = AppScope.maybeOf(context);
     if (appScope != null) {
-      if (widget.authRepository == null) _authRepository = appScope.authRepository;
-      if (widget.chatRepository == null) _chatRepository = appScope.chatRepository;
+      if (widget.authRepository == null &&
+          _authRepository != appScope.authRepository) {
+        _authRepository = appScope.authRepository;
+        _authStream = _authRepository.authStateChanges;
+      }
+      if (widget.chatRepository == null) {
+        _chatRepository = appScope.chatRepository;
+      }
       if (widget.appLockService == null) {
         if (_appLockService != appScope.appLockService) {
           _appLockService = appScope.appLockService;
@@ -68,7 +81,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     if (widget.authRepository != oldWidget.authRepository ||
         widget.chatRepository != oldWidget.chatRepository ||
         widget.appLockService != oldWidget.appLockService) {
+      final prevAuthRepo = _authRepository;
       _resolveDependencies();
+      if (_authRepository != prevAuthRepo) {
+        _authStream = _authRepository.authStateChanges;
+      }
       _subscribeLockState();
     }
   }
@@ -81,10 +98,27 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   void _subscribeLockState() {
     _lockStateSub?.cancel();
-    _lockStateSub = _appLockService.lockStateChanges.listen((_) {
+    _lockStateSub = _appLockService.lockStateChanges.listen((isUnlocked) {
       if (mounted) {
         setState(() {});
         _refreshPasscodeStatus();
+        if (!isUnlocked) {
+          _closeRoutesIfLockEnabled();
+        }
+      }
+    });
+  }
+
+  /// When the lock engages, close pushed screens so nothing private stays
+  /// visible behind the lock screen. Turning the optional lock OFF also
+  /// emits a "locked" event (clearPasscode); that must not close the
+  /// settings screen the user is on, so check the lock is actually enabled.
+  Future<void> _closeRoutesIfLockEnabled() async {
+    final enabled = await _appLockService.isPasscodeConfigured();
+    if (!enabled || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     });
   }
@@ -100,13 +134,28 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      // Guard against infinite auto-lock loops when native OS biometric dialogs
-      // transition the app lifecycle to paused or hidden.
-      if (_appLockService.isAppUnlocked &&
-          !_appLockService.isAuthenticatingBiometrics) {
-        _appLockService.lockApp();
-      }
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        // Remember when we left; do NOT lock yet. Locking on every pause made
+        // switching apps, minimizing or a system dialog demand the passcode.
+        // Native biometric dialogs also pause the app, so ignore those.
+        if (!_appLockService.isAuthenticatingBiometrics) {
+          _backgroundedAt ??= DateTime.now();
+        }
+        break;
+      case AppLifecycleState.resumed:
+        final leftAt = _backgroundedAt;
+        _backgroundedAt = null;
+        if (leftAt != null &&
+            _appLockService.isAppUnlocked &&
+            DateTime.now().difference(leftAt) >= widget.lockGracePeriod) {
+          _appLockService.lockApp();
+        }
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
     }
   }
 
@@ -120,24 +169,23 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
-      stream: _authRepository.authStateChanges,
+      stream: _authStream,
       builder: (context, authSnapshot) {
         if (authSnapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
             key: ValueKey('gate_loading_scaffold'),
             backgroundColor: Colors.black,
             body: Center(
-              child: CircularProgressIndicator(
-                color: Colors.white38,
-              ),
+              child: CircularProgressIndicator(color: Colors.white38),
             ),
           );
         }
 
         final user = authSnapshot.data;
 
-        // Clean up pushed routes upon user sign out or transition to unauthenticated
+        // Clean up pushed routes and lock device state upon user sign out
         if (_lastUserId != null && user == null) {
+          _appLockService.lockApp();
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && Navigator.of(context).canPop()) {
               Navigator.of(context).popUntil((route) => route.isFirst);
@@ -148,7 +196,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         if (user?.id != _lastUserId) {
           _lastUserId = user?.id;
           if (user != null) {
-            final activeUser = user.username.isNotEmpty ? user.username : user.id;
+            final activeUser = user.username.isNotEmpty
+                ? user.username
+                : user.id;
             _chatRepository.startRelayListener(activeUser);
             _chatRepository.syncService.reconcile(currentUserId: activeUser);
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -171,24 +221,15 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
             key: ValueKey('gate_passcode_checking_scaffold'),
             backgroundColor: Colors.black,
             body: Center(
-              child: CircularProgressIndicator(
-                color: Colors.white38,
-              ),
+              child: CircularProgressIndicator(color: Colors.white38),
             ),
           );
         }
 
-        /// 2A. No local passcode configured -> Force first-time passcode setup
-        if (!_isPasscodeConfigured!) {
-          return PasscodeSetupScreen(
-            key: const ValueKey('gate_passcode_setup_screen'),
-            appLockService: _appLockService,
-            onSetupComplete: _refreshPasscodeStatus,
-          );
-        }
-
-        /// 2B. Passcode configured but app is locked -> Show dedicated AppLockScreen
-        if (!_appLockService.isAppUnlocked) {
+        /// 2A. App lock is optional (off by default). It is ON exactly when a
+        /// passcode has been set up in Profile → Security & App Lock.
+        /// 2B. Lock on and the app is locked -> Show dedicated AppLockScreen
+        if (_isPasscodeConfigured! && !_appLockService.isAppUnlocked) {
           return AppLockScreen(
             key: const ValueKey('gate_app_lock_screen'),
             appLockService: _appLockService,
@@ -197,10 +238,10 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
             },
             onSignOutRequested: () async {
               _chatRepository.stopRelayListener();
-              _appLockService.lockApp();
-              if (mounted && Navigator.of(context).canPop()) {
+              if (Navigator.of(context).canPop()) {
                 Navigator.of(context).popUntil((route) => route.isFirst);
               }
+              await _appLockService.clearPasscode();
               await _authRepository.signOut();
             },
           );

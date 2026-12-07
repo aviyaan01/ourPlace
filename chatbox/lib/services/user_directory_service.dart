@@ -67,6 +67,11 @@ abstract class UserDirectoryService {
   /// Search users across the directory by query (prefix match)
   Future<List<DirectoryProfile>> searchUsers(String query);
 
+  /// Lists registered users for the discovery screen (alphabetical by
+  /// username, at most [limit]). Only public directory data is returned:
+  /// username, account id and public identity key.
+  Future<List<DirectoryProfile>> browseUsers({int limit = 50});
+
   /// Look up Firebase Auth UID directly from claimed username mapping
   Future<String?> lookupUidByUsername(String username);
 
@@ -148,6 +153,16 @@ class InMemoryUserDirectoryService implements UserDirectoryService {
   }
 
   @override
+  Future<List<DirectoryProfile>> browseUsers({int limit = 50}) async {
+    final unique = <String, DirectoryProfile>{};
+    for (final p in _directory.values) {
+      unique[HashUtils.rawUsername(p.username)] = p;
+    }
+    final keys = unique.keys.toList()..sort();
+    return keys.take(limit).map((k) => unique[k]!).toList();
+  }
+
+  @override
   Future<String?> lookupUidByUsername(String username) async {
     final raw = HashUtils.rawUsername(username);
     final normalized = HashUtils.normalizeUsername(username);
@@ -219,13 +234,13 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
     }
   }
 
+  /// The signed-in account's Firebase session is managed by the auth
+  /// service. Anonymous sessions are deliberately NOT created: the database
+  /// rules reject them for every path, and an anonymous user would replace
+  /// the real session in the SDK and look like a different account.
   Future<void> _ensureAuth() async {
-    try {
-      if (_auth.currentUser == null) {
-        await _auth.signInAnonymously();
-      }
-    } catch (e) {
-      debugPrint('FirebaseUserDirectoryService: _ensureAuth notice: $e');
+    if (_auth.currentUser == null && AppConstants.enableDebugLogs) {
+      debugPrint('FirebaseUserDirectoryService: no Firebase session; request will be rejected by rules');
     }
   }
 
@@ -335,6 +350,49 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
       debugPrint('FirebaseUserDirectoryService: lookupProfile error: $e');
       return null;
     }
+  }
+
+  @override
+  Future<List<DirectoryProfile>> browseUsers({int limit = 50}) async {
+    await _ensureAuth();
+    final snap = await _database
+        .ref('usernames')
+        .orderByKey()
+        .limitToFirst(limit)
+        .get();
+    if (!snap.exists || snap.value is! Map) return const [];
+
+    final entries = Map<dynamic, dynamic>.from(snap.value as Map).entries.toList()
+      ..sort((a, b) => a.key.toString().compareTo(b.key.toString()));
+    final lookups = entries.map((entry) async {
+      final handle = entry.key.toString();
+      final uid = entry.value.toString();
+      _uidCache[handle] = uid;
+      final cached = _profileCache[handle];
+      if (cached != null && !cached.isExpired) return cached.profile;
+      try {
+        final profileSnap = await _database.ref('users').child(uid).child('profile').get();
+        if (!profileSnap.exists || profileSnap.value is! Map) return null;
+        final map = Map<String, dynamic>.from(profileSnap.value as Map);
+        final prof = DirectoryProfile(
+          accountId: uid,
+          username: map['username'] as String? ?? '@$handle',
+          publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
+          lastSeen: DateTime.now(),
+        );
+        _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
+        return prof;
+      } catch (_) {
+        return null;
+      }
+    });
+    final profiles = await Future.wait(lookups);
+    _trimCache(_profileCache);
+    // Accounts without a published key cannot receive encrypted messages yet.
+    return profiles
+        .whereType<DirectoryProfile>()
+        .where((p) => p.publicIdentityKey.isNotEmpty)
+        .toList();
   }
 
   @override
@@ -565,6 +623,10 @@ class DefaultUserDirectoryService implements UserDirectoryService {
 
   @override
   Future<List<DirectoryProfile>> searchUsers(String query) => delegate.searchUsers(query);
+
+  @override
+  Future<List<DirectoryProfile>> browseUsers({int limit = 50}) =>
+      delegate.browseUsers(limit: limit);
 
   @override
   Future<String?> lookupUidByUsername(String username) => delegate.lookupUidByUsername(username);

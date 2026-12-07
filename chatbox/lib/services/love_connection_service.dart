@@ -62,7 +62,24 @@ class DefaultLoveConnectionService implements LoveConnectionService {
   final StreamController<LoveConnection?> _connectionStreamController =
       StreamController<LoveConnection?>.broadcast();
 
-  LoveConnection? _cachedConnection;
+  final Map<String, LoveConnection?> _cachedConnections = {};
+
+  String _cacheKey(String? userId) =>
+      (userId == null || userId.trim().isEmpty) ? '__default__' : userId.trim().toLowerCase();
+
+  void _setCachedConnection(String? userId, LoveConnection? conn) {
+    _cachedConnections[_cacheKey(userId)] = conn;
+    if (conn != null) {
+      _cachedConnections[_cacheKey(conn.userId)] = conn;
+    }
+  }
+
+  void _clearCachedConnection(String? userId, [LoveConnection? previous]) {
+    _cachedConnections.remove(_cacheKey(userId));
+    if (previous != null) {
+      _cachedConnections.remove(_cacheKey(previous.userId));
+    }
+  }
 
   DefaultLoveConnectionService({
     required this.database,
@@ -80,17 +97,23 @@ class DefaultLoveConnectionService implements LoveConnectionService {
 
   @override
   Future<LoveConnection?> getLoveConnection({String? currentUserId}) async {
-    if (_cachedConnection != null) {
-      return _cachedConnection;
+    final key = _cacheKey(currentUserId);
+    if (_cachedConnections.containsKey(key)) {
+      return _cachedConnections[key];
     }
-    _cachedConnection = await database.getLoveConnection(userId: currentUserId);
-    return _cachedConnection;
+    final conn = await database.getLoveConnection(userId: currentUserId);
+    _cachedConnections[key] = conn;
+    return conn;
   }
 
   @override
   Stream<LoveConnection?> watchLoveConnection({String? currentUserId}) async* {
     yield await getLoveConnection(currentUserId: currentUserId);
-    yield* _connectionStreamController.stream;
+    yield* _connectionStreamController.stream.asyncMap((_) async {
+      // Re-resolve from database/cache scoped to currentUserId so another user's events never leak
+      _cachedConnections.remove(_cacheKey(currentUserId));
+      return getLoveConnection(currentUserId: currentUserId);
+    });
   }
 
   @override
@@ -193,7 +216,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
 
     // Save locally
     await database.saveLoveConnection(connection);
-    _cachedConnection = connection;
+    _setCachedConnection(currentUserId, connection);
     _connectionStreamController.add(connection);
 
     // Dispatch ephemeral request envelope to relay
@@ -247,7 +270,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
 
     // Save locally
     await database.saveLoveConnection(connection);
-    _cachedConnection = connection;
+    _setCachedConnection(currentUserId, connection);
     _connectionStreamController.add(connection);
 
     // Dispatch acceptance envelope to partner
@@ -267,6 +290,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
         loveConnectionId: connection.id,
       ),
       isLoveConnection: true,
+      currentUserId: normalizedCurrent,
     );
 
     return connection;
@@ -284,7 +308,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
     final current = await getLoveConnection(currentUserId: currentUserId);
     if (current != null) {
       await database.deleteLoveConnection(current.id);
-      _cachedConnection = null;
+      _clearCachedConnection(currentUserId, current);
       _connectionStreamController.add(null);
     }
 
@@ -308,7 +332,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
     final partner = current.partnerUsername;
 
     await database.deleteLoveConnection(current.id);
-    _cachedConnection = null;
+    _clearCachedConnection(currentUserId, current);
     _connectionStreamController.add(null);
 
     // Dispatch cancel notification to partner
@@ -336,16 +360,14 @@ class DefaultLoveConnectionService implements LoveConnectionService {
     );
 
     await database.saveLoveConnection(unlinked);
-    _cachedConnection = unlinked;
+    _setCachedConnection(currentUserId, unlinked);
     _connectionStreamController.add(unlinked);
 
-    // Demote in ConversationRepository
-    final loveConv = await conversationRepository.getLoveConnectionConversation(
-      currentUserId: currentUserId,
+    // Demote in ConversationRepository (while preserving local SQLite chat history)
+    await conversationRepository.demoteLoveConnection(
+      partnerUsername: partner,
+      currentUserId: normalizedCurrent,
     );
-    if (loveConv != null) {
-      // Local chat history is preserved in SQLite!
-    }
 
     // Dispatch unlink envelope
     final envelope = EphemeralRelayEnvelope.loveUnlink(
@@ -365,7 +387,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
 
     final updated = current.copyWith(isVisibleOnProfile: isVisible);
     await database.saveLoveConnection(updated);
-    _cachedConnection = updated;
+    _setCachedConnection(currentUserId, updated);
     _connectionStreamController.add(updated);
   }
 
@@ -404,7 +426,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
         );
 
         await database.saveLoveConnection(newConn);
-        _cachedConnection = newConn;
+        _setCachedConnection(currentUserId, newConn);
         _connectionStreamController.add(newConn);
         break;
 
@@ -426,7 +448,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
           );
 
           await database.saveLoveConnection(connected);
-          _cachedConnection = connected;
+          _setCachedConnection(currentUserId, connected);
           _connectionStreamController.add(connected);
 
           // Elevate conversation
@@ -438,6 +460,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
               loveConnectionId: connected.id,
             ),
             isLoveConnection: true,
+            currentUserId: _normalizeUsername(currentUsername),
           );
         }
         break;
@@ -448,7 +471,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
             current.isPendingSent &&
             _normalizeUsername(current.partnerUsername) == senderUsername) {
           await database.deleteLoveConnection(current.id);
-          _cachedConnection = null;
+          _clearCachedConnection(currentUserId, current);
           _connectionStreamController.add(null);
         }
         break;
@@ -459,7 +482,7 @@ class DefaultLoveConnectionService implements LoveConnectionService {
             current.isPendingReceived &&
             _normalizeUsername(current.partnerUsername) == senderUsername) {
           await database.deleteLoveConnection(current.id);
-          _cachedConnection = null;
+          _clearCachedConnection(currentUserId, current);
           _connectionStreamController.add(null);
         }
         break;
@@ -474,8 +497,12 @@ class DefaultLoveConnectionService implements LoveConnectionService {
             disconnectedAt: DateTime.now(),
           );
           await database.saveLoveConnection(unlinked);
-          _cachedConnection = unlinked;
+          _setCachedConnection(currentUserId, unlinked);
           _connectionStreamController.add(unlinked);
+          await conversationRepository.demoteLoveConnection(
+            partnerUsername: senderUsername,
+            currentUserId: _normalizeUsername(currentUsername),
+          );
         }
         break;
     }

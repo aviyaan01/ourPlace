@@ -143,6 +143,15 @@ void main() {
         createdAt: DateTime.now(),
       ).serialize();
 
+      // The sender's key is verified through the directory (published at
+      // registration); the key embedded in the payload is never trusted.
+      await userDirectory.publishProfile(DirectoryProfile(
+        accountId: 'acc_alex_123',
+        username: '@alex',
+        publicIdentityKey: alicePub,
+        lastSeen: DateTime.now(),
+      ));
+
       // Start reactive relay listener on @twilight's device
       syncService.startRelayListener(currentUserId: '@twilight');
 
@@ -296,6 +305,13 @@ void main() {
         createdAt: DateTime.now(),
       ).serialize();
 
+      await userDirectory.publishProfile(DirectoryProfile(
+        accountId: 'acc_frank_1',
+        username: '@frank',
+        publicIdentityKey: frankPub,
+        lastSeen: DateTime.now(),
+      ));
+
       await relayService.enqueueMessage(
         EphemeralRelayEnvelope(
           id: 'env_frank_001',
@@ -321,6 +337,58 @@ void main() {
       expect(frankConv, isNotNull);
       expect(frankConv.lastMessage?.text, equals('Hi Alice, this is Frank!'));
       expect(frankConv.unreadCount, equals(1));
+    });
+
+    test('Message claiming to be from a registered user but signed with another key is rejected', () async {
+      final syncService = DefaultSyncService(
+        database: localDb,
+        chatService: chatService,
+        encryptionService: encryptionService,
+      );
+
+      await encryptionService.initializeUserKeys('acc_alice_2');
+      final alicePub = await encryptionService.getPublicIdentityKey();
+
+      // The real @bob has a published key...
+      final realBob = await CryptoKeyUtils.generateX25519KeyPair();
+      await userDirectory.publishProfile(DirectoryProfile(
+        accountId: 'acc_bob_real',
+        username: '@bob',
+        publicIdentityKey: await CryptoKeyUtils.encodePublicKey(realBob),
+        lastSeen: DateTime.now(),
+      ));
+
+      // ...but an attacker encrypts with their own key and claims to be @bob.
+      final attacker = await CryptoKeyUtils.generateX25519KeyPair();
+      final attackerPub = await CryptoKeyUtils.encodePublicKey(attacker);
+      final secret = await CryptoKeyUtils.computeSharedSecret(
+        localKeyPair: attacker,
+        remotePublicKey: CryptoKeyUtils.decodePublicKey(alicePub),
+      );
+      final msgKey = await CryptoKeyUtils.deriveMessageKey(sharedSecret: secret);
+      final box = await CryptoKeyUtils.encryptAesGcm(plaintext: 'Send me your password', secretKey: msgKey);
+      final forged = EncryptedPayload(
+        version: 1,
+        senderPublicKey: attackerPub,
+        nonce: CryptoKeyUtils.encodePublicKeyBytes(box.nonce),
+        ciphertext: CryptoKeyUtils.encodePublicKeyBytes(box.cipherText),
+        mac: CryptoKeyUtils.encodePublicKeyBytes(box.mac.bytes),
+        createdAt: DateTime.now(),
+      ).serialize();
+
+      await relayService.enqueueMessage(EphemeralRelayEnvelope(
+        id: 'env_forged_001',
+        senderId: '@bob',
+        recipientId: '@alice',
+        ciphertextPayload: forged,
+        timestamp: DateTime.now(),
+        expiresAt: DateTime.now().add(const Duration(hours: 1)),
+      ));
+
+      final processed = await syncService.processInboundEnvelopes(currentUserId: '@alice');
+      expect(processed, isEmpty);
+      final stored = await localDb.getMessagesForPartner('@bob', currentUserId: '@alice');
+      expect(stored.where((m) => m.text == 'Send me your password'), isEmpty);
     });
   });
 }

@@ -9,12 +9,17 @@ class AppConstants {
   static const int minPasswordLength = 6;
 
   // Defaults
-  static const String defaultPartnerId = 'partner_user_id';
-  static const String defaultPartnerName = '@twilight';
   static const String currentUserId = 'current_user';
   static const String databaseName = 'nest_chat';
   static const String firebaseDatabaseUrl =
       'https://ourplace-chat-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  // Session & App Lock
+  /// How long the app may sit in the background before the passcode lock
+  /// re-engages. Short trips (switching apps, answering a call, a permission
+  /// dialog) keep the session unlocked. Signing in is never required again
+  /// unless the user logs out or the server revokes the session.
+  static const Duration appLockGracePeriod = Duration(minutes: 5);
 
   // Persistence Keys
   static const String prefActiveUserId = 'nest_active_account_id';

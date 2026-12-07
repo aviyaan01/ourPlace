@@ -55,9 +55,9 @@ class ChatService {
 
   /// Recipient delivery ACK: immediately and permanently deletes the ciphertext from the relay
   Future<bool> acknowledgeAndPurge(String messageId,
-      {required String recipientId}) {
+      {required String recipientId, String? pushId}) {
     return _relayService.acknowledgeAndPurge(messageId,
-        recipientId: recipientId);
+        recipientId: recipientId, pushId: pushId);
   }
 
   /// Fetch messages (placeholder / backward-compatible)

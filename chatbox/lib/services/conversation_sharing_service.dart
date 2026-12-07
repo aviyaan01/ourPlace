@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:chatbox/core/errors/app_exception.dart';
 import 'package:chatbox/core/utils/crypto_key_utils.dart';
+import 'package:chatbox/core/utils/hash_utils.dart';
 import 'package:chatbox/database/local_database.dart';
 import 'package:chatbox/models/ephemeral_relay_envelope.dart';
 import 'package:chatbox/models/love_code_session.dart';
@@ -9,6 +10,7 @@ import 'package:chatbox/models/shared_conversation_bundle.dart';
 import 'package:chatbox/services/encryption_service.dart';
 import 'package:chatbox/services/love_connection_service.dart';
 import 'package:chatbox/services/relay_service.dart';
+import 'package:chatbox/services/user_directory_service.dart';
 
 /// Abstract service contract for Phase 17 — One-Time Love Code & Conversation Sharing.
 abstract class ConversationSharingService {
@@ -332,12 +334,17 @@ class DefaultConversationSharingService implements ConversationSharingService {
     String payload = bundle.toJsonString();
     final enc = _encryptionService;
     if (enc != null) {
-      final recipientAccount =
-          await _localDatabase.getAccountByUsername(requesterUsername);
-      final pubKey = recipientAccount?.publicIdentityKey;
-      if (pubKey != null && pubKey.isNotEmpty) {
-        payload = await enc.encryptPayload(payload, pubKey);
+      final pubKey = await _resolvePartnerPublicKey(requesterUsername);
+      if (pubKey == null || pubKey.isEmpty) {
+        // Fail closed: never ship conversation history in plaintext.
+        await _sendReject(
+          recipientId: requesterUsername,
+          senderId: currentUserId,
+          reason: 'Partner device could not find your encryption key. Please try again.',
+        );
+        return;
       }
+      payload = await enc.encryptPayload(payload, pubKey);
     }
 
     // Dispatch bundle to partner over relay
@@ -350,6 +357,32 @@ class DefaultConversationSharingService implements ConversationSharingService {
     await _relayService.enqueueMessage(bundleEnvelope);
   }
 
+  /// Resolve the Love Partner's public identity key: owner-written directory
+  /// entry first, then the key captured during the Love Connection handshake.
+  Future<String?> _resolvePartnerPublicKey(String username) async {
+    final local = await _localDatabase.getAccountByUsername(username);
+    if (local?.publicIdentityKey != null && local!.publicIdentityKey!.isNotEmpty) {
+      return local.publicIdentityKey;
+    }
+    try {
+      final profile = await DefaultUserDirectoryService().lookupProfile(username);
+      if (profile != null && profile.publicIdentityKey.isNotEmpty) {
+        return profile.publicIdentityKey;
+      }
+    } catch (_) {}
+    try {
+      final conn = await _loveConnectionService.getLoveConnection();
+      if (conn != null &&
+          conn.partnerPublicKey != null &&
+          conn.partnerPublicKey!.isNotEmpty &&
+          HashUtils.normalizeUsername(conn.partnerUsername) ==
+              HashUtils.normalizeUsername(username)) {
+        return conn.partnerPublicKey;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _handleIncomingBundle(EphemeralRelayEnvelope envelope) async {
     final completer = _pendingClaims[envelope.senderId];
     if (completer == null || completer.isCompleted) return;
@@ -358,16 +391,15 @@ class DefaultConversationSharingService implements ConversationSharingService {
       String jsonStr = envelope.ciphertextPayload;
       final enc = _encryptionService;
       if (enc != null) {
-        final senderAccount =
-            await _localDatabase.getAccountByUsername(envelope.senderId);
-        final pubKey = senderAccount?.publicIdentityKey;
-        if (pubKey != null && pubKey.isNotEmpty) {
-          try {
-            jsonStr = await enc.decryptPayload(jsonStr, pubKey);
-          } catch (_) {
-            // If already plaintext JSON or fallback
-          }
+        // Fail closed: the bundle must decrypt under the partner's known key.
+        final pubKey = await _resolvePartnerPublicKey(envelope.senderId);
+        if (pubKey == null || pubKey.isEmpty) {
+          throw const SecurityException(
+            'Partner public key unavailable; refusing unverified bundle',
+            code: 'MISSING_SENDER_KEY',
+          );
         }
+        jsonStr = await enc.decryptPayload(jsonStr, pubKey);
       }
 
       final bundle = SharedConversationBundle.fromJsonString(jsonStr);
@@ -439,7 +471,11 @@ class DefaultConversationSharingService implements ConversationSharingService {
       );
     }).toList();
 
-    return await _localDatabase.importSharedMessages(sanitizedMessages);
+    return await _localDatabase.importSharedMessages(
+      sanitizedMessages,
+      ownerUserId: currentUserId,
+      partnerUsername: bundle.conversationPartner,
+    );
   }
 
   @override

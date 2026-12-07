@@ -414,7 +414,9 @@ class EphemeralRelayEnvelope {
     required String encryptedPayload,
     required String noteId,
     DateTime? timestamp,
-    Duration ttl = const Duration(days: 7),
+    // The /inbox RTDB rule rejects anything that expires more than 48h out,
+    // so a longer TTL here made every love note fail to send.
+    Duration ttl = const Duration(hours: 48),
   }) {
     final now = timestamp ?? DateTime.now().toUtc();
     return EphemeralRelayEnvelope(

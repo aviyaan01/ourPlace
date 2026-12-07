@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:chatbox/screens/discover/discover_users_screen.dart';
+import 'package:chatbox/widgets/user_profile_sheet.dart';
 import 'package:chatbox/main.dart';
 import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/models/conversation.dart';
+import 'package:chatbox/models/love_connection.dart';
 import 'package:chatbox/models/user.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
@@ -41,6 +44,7 @@ class _InboxScreenState extends State<InboxScreen> {
   final TextEditingController _searchController = TextEditingController();
   StreamSubscription<List<Conversation>>? _conversationsSub;
   StreamSubscription<dynamic>? _notificationSub;
+  StreamSubscription<LoveConnection?>? _loveConnectionSub;
 
   List<Conversation> _allConversations = [];
   List<Conversation> _filteredConversations = [];
@@ -53,6 +57,7 @@ class _InboxScreenState extends State<InboxScreen> {
   final Map<String, String?> _knownPublicKeys = {};
   String _searchQuery = '';
   User? _resolvedCurrentUser;
+  String? _subscribedUserId;
 
   String get _activeUserId =>
       widget.currentUser?.username ??
@@ -71,11 +76,18 @@ class _InboxScreenState extends State<InboxScreen> {
     _chatRepository = widget.chatRepository ?? LocalChatRepository();
     _authRepository = widget.authRepository ?? DefaultAuthRepository();
     _searchController.addListener(_onSearchChanged);
+    _subscribeUserStreams();
     _loadConversations();
     _ensureRelayListener();
+  }
 
+  void _subscribeUserStreams() {
+    final activeId = _activeUserId;
+    _subscribedUserId = activeId;
+
+    _conversationsSub?.cancel();
     _conversationsSub = _conversationRepo
-        .watchConversations(currentUserId: _activeUserId)
+        .watchConversations(currentUserId: activeId)
         .listen((conversations) {
       if (mounted) {
         setState(() {
@@ -85,21 +97,40 @@ class _InboxScreenState extends State<InboxScreen> {
         });
       }
     });
+
+    _notificationSub?.cancel();
     _notificationSub = _chatRepository.notificationService.onNotificationDisplayed
         .listen((_) => _loadConversations());
+
+    _loveConnectionSub?.cancel();
+    if (widget.conversationRepository == null || widget.chatRepository != null) {
+      final loveUserId = widget.currentUser?.id ?? _resolvedCurrentUser?.id ?? activeId;
+      _loveConnectionSub = _chatRepository.loveConnectionService
+          .watchLoveConnection(currentUserId: loveUserId)
+          .listen((_) {
+        if (mounted) {
+          _loadConversations();
+        }
+      }, onError: (_) {});
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final scope = AppScope.maybeOf(context);
+    bool repoChanged = false;
     if (scope != null) {
       if (widget.chatRepository == null && _chatRepository != scope.chatRepository) {
         _chatRepository = scope.chatRepository;
+        repoChanged = true;
       }
       if (widget.authRepository == null && _authRepository != scope.authRepository) {
         _authRepository = scope.authRepository;
       }
+    }
+    if (repoChanged) {
+      _subscribeUserStreams();
     }
     _ensureRelayListener();
   }
@@ -107,14 +138,22 @@ class _InboxScreenState extends State<InboxScreen> {
   @override
   void didUpdateWidget(covariant InboxScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentUser != widget.currentUser ||
-        oldWidget.chatRepository != widget.chatRepository) {
+    final userChanged = oldWidget.currentUser?.id != widget.currentUser?.id ||
+        oldWidget.currentUser?.username != widget.currentUser?.username;
+    final repoChanged = oldWidget.chatRepository != widget.chatRepository ||
+        oldWidget.conversationRepository != widget.conversationRepository;
+
+    if (userChanged || repoChanged) {
       if (widget.currentUser != null) {
         _resolvedCurrentUser = widget.currentUser;
       }
       if (widget.chatRepository != null) {
         _chatRepository = widget.chatRepository!;
       }
+      if (widget.conversationRepository != null) {
+        _conversationRepo = widget.conversationRepository!;
+      }
+      _subscribeUserStreams();
       _ensureRelayListener();
       _loadConversations();
     }
@@ -140,6 +179,10 @@ class _InboxScreenState extends State<InboxScreen> {
       resolvedId ??= _chatRepository.database.activeUsername;
       if (resolvedId != null && resolvedId.isNotEmpty && resolvedId != AppConstants.currentUserId) {
         _chatRepository.startRelayListener(resolvedId);
+        if (_subscribedUserId != _activeUserId && mounted) {
+          _subscribeUserStreams();
+          await _loadConversations();
+        }
         try {
           await _chatRepository.syncService.reconcile(currentUserId: resolvedId);
         } catch (_) {}
@@ -152,6 +195,7 @@ class _InboxScreenState extends State<InboxScreen> {
     _searchDebounceTimer?.cancel();
     _conversationsSub?.cancel();
     _notificationSub?.cancel();
+    _loveConnectionSub?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
     super.dispose();
@@ -201,8 +245,12 @@ class _InboxScreenState extends State<InboxScreen> {
           }
 
           if (mounted && _searchRequestId == currentRequestId) {
+            final selfHandle = HashUtils.rawUsername(_activeUserId).toLowerCase();
+            final filteredResults = results
+                .where((p) => HashUtils.rawUsername(p.username).toLowerCase() != selfHandle)
+                .toList();
             setState(() {
-              _remoteSearchResults = results;
+              _remoteSearchResults = filteredResults;
               _isSearchingRemote = false;
               _searchError = null;
             });
@@ -238,7 +286,10 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   void _openConversation(Conversation conversation) {
-    _conversationRepo.markAsRead(conversation.id);
+    _conversationRepo.markAsRead(
+      conversation.id,
+      currentUserId: _activeUserId,
+    );
     final partnerId = conversation.partner.username.isNotEmpty
         ? conversation.partner.username
         : conversation.partner.id;
@@ -258,48 +309,184 @@ class _InboxScreenState extends State<InboxScreen> {
     ).then((_) => _loadConversations());
   }
 
-  void _showNewConversationDialog() {
-    showDialog(
+  Future<bool> _showDeleteConfirmationDialog(Conversation conversation) async {
+    final result = await showDialog<bool>(
       context: context,
-      builder: (ctx) {
-        return _NewConversationDialog(
-          onStartChat: (raw) async {
-            final trimmed = raw.trim();
-            if (trimmed.isEmpty) return;
-            final clean = trimmed.replaceAll('@', '').trim();
-            if (clean.isEmpty) return;
-            final normalized = '@$clean';
-
-            // Look up profile if available in directory to resolve public key
-            String? publicKey;
-            try {
-              final profile =
-                  await DefaultUserDirectoryService().lookupProfile(normalized);
-              publicKey = profile?.publicIdentityKey;
-            } catch (_) {}
-
-            final displayName = clean.length > 1
-                ? clean[0].toUpperCase() + clean.substring(1)
-                : clean.toUpperCase();
-            final partnerUser = User(
-              id: 'user_$clean',
-              username: normalized,
-              displayName: displayName,
-              publicIdentityKey: publicKey,
-              isCurrentUser: false,
-            );
-
-            if (ctx.mounted) {
-              Navigator.of(ctx).pop();
-            }
-            final newConv = await _conversationRepo.startOrGetConversation(
-              partner: partnerUser,
-            );
-            _openConversation(newConv);
-          },
-        );
-      },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF242424),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Delete chat with ${conversation.partner.displayName}?',
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+            fontSize: 17,
+          ),
+        ),
+        content: Text(
+          conversation.isLoveConnection
+              ? 'This will permanently delete your message history with ${conversation.partner.username} from this device. Your Love Connection status will remain intact unless you disconnect in Profile.'
+              : 'This will permanently delete your conversation history with ${conversation.partner.username} from this device.',
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
     );
+    return result ?? false;
+  }
+
+  Future<void> _performDeleteConversation(Conversation conversation) async {
+    final partnerId = conversation.partner.username.isNotEmpty
+        ? conversation.partner.username
+        : conversation.partner.id;
+
+    await _chatRepository.clearConversation(
+      partnerId,
+      currentUserId: _activeUserId,
+    );
+    await _conversationRepo.deleteConversation(
+      conversation.id,
+      partnerUsername: partnerId,
+      currentUserId: _activeUserId,
+    );
+
+    if (mounted) {
+      setState(() {
+        _allConversations = _allConversations
+            .where((c) => c.id != conversation.id)
+            .toList();
+        _applySearchFilter();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Deleted chat with ${conversation.partner.displayName}'),
+          backgroundColor: const Color(0xFF383838),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAndDeleteConversation(Conversation conversation) async {
+    final confirmed = await _showDeleteConfirmationDialog(conversation);
+    if (confirmed && mounted) {
+      await _performDeleteConversation(conversation);
+    }
+  }
+
+  Widget _buildConversationItem(Conversation conv) {
+    return Dismissible(
+      key: ValueKey('conv_dismiss_${_activeUserId}_${conv.id}'),
+      direction: DismissDirection.endToStart,
+      confirmDismiss: (_) => _showDeleteConfirmationDialog(conv),
+      onDismissed: (_) => _performDeleteConversation(conv),
+      background: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 5.0),
+        padding: const EdgeInsets.symmetric(horizontal: 22.0),
+        decoration: BoxDecoration(
+          color: Colors.redAccent.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        alignment: Alignment.centerRight,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Delete',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+            SizedBox(width: 6),
+            Icon(Icons.delete_outline, color: Colors.white, size: 20),
+          ],
+        ),
+      ),
+      child: ConversationTile(
+        conversation: conv,
+        currentUserId: _activeUserId,
+        onTap: () => _openConversation(conv),
+        onLongPress: () => _confirmAndDeleteConversation(conv),
+        onDelete: () => _confirmAndDeleteConversation(conv),
+      ),
+    );
+  }
+
+  /// Opens the people directory; returns here with the chosen profile.
+  Future<void> _openDiscover() async {
+    final selected = await Navigator.of(context).push<DirectoryProfile>(
+      MaterialPageRoute(
+        builder: (_) => DiscoverUsersScreen(currentUsername: _activeUserId),
+        settings: const RouteSettings(name: '/discover'),
+      ),
+    );
+    if (selected != null && mounted) {
+      await _startChatWith(selected);
+    }
+  }
+
+  Future<void> _openProfileThenChat(DirectoryProfile profile) async {
+    final wantsMessage = await showUserProfileSheet(
+      context,
+      profile: profile,
+      currentUsername: _activeUserId,
+    );
+    if (wantsMessage && mounted) {
+      await _startChatWith(profile);
+    }
+  }
+
+  /// Starts (or reopens) the single conversation with a registered user.
+  Future<void> _startChatWith(DirectoryProfile profile) async {
+    final clean = HashUtils.rawUsername(profile.username);
+    if (clean.isEmpty) return;
+    if (clean == HashUtils.rawUsername(_activeUserId)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You cannot start a conversation with yourself.'),
+          backgroundColor: Color(0xFF383838),
+        ),
+      );
+      return;
+    }
+    final partnerUser = User(
+      id: profile.accountId.isNotEmpty ? profile.accountId : 'user_$clean',
+      username: HashUtils.normalizeUsername(clean),
+      displayName: displayNameForUsername(clean),
+      publicIdentityKey: profile.publicIdentityKey,
+      isCurrentUser: false,
+    );
+    try {
+      final conv = await _conversationRepo.startOrGetConversation(
+        partner: partnerUser,
+        currentUserId: _activeUserId,
+      );
+      if (mounted) _openConversation(conv);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not start the conversation: $e'),
+          backgroundColor: const Color(0xFF383838),
+        ),
+      );
+    }
   }
 
   @override
@@ -406,13 +593,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                     _buildSectionHeader(
                                       'SEARCH RESULTS (${_filteredConversations.length})',
                                     ),
-                                    ..._filteredConversations.map(
-                                      (conv) => ConversationTile(
-                                        conversation: conv,
-                                        currentUserId: _activeUserId,
-                                        onTap: () => _openConversation(conv),
-                                      ),
-                                    ),
+                                    ..._filteredConversations.map(_buildConversationItem),
                                     const SizedBox(height: 12),
                                   ],
                                   /// Discovered directory users from Firebase / registry
@@ -426,14 +607,6 @@ class _InboxScreenState extends State<InboxScreen> {
                                       final displayName = cleanHandle.isNotEmpty
                                           ? cleanHandle[0].toUpperCase() + cleanHandle.substring(1)
                                           : profile.username;
-                                      final partnerUser = User(
-                                        id: 'user_$cleanHandle',
-                                        username: profile.username,
-                                        displayName: displayName,
-                                        publicIdentityKey: profile.publicIdentityKey,
-                                        isCurrentUser: false,
-                                      );
-
                                       final hasKnownKey = _knownPublicKeys.containsKey(profile.username);
                                       final knownKey = _knownPublicKeys[profile.username];
                                       final keyChanged = hasKnownKey &&
@@ -507,11 +680,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                           color: Colors.white70,
                                           size: 20,
                                         ),
-                                        onTap: () async {
-                                          final newConv = await _conversationRepo
-                                              .startOrGetConversation(partner: partnerUser);
-                                          _openConversation(newConv);
-                                        },
+                                        onTap: () => _openProfileThenChat(profile),
                                       );
                                     }),
                                   ],
@@ -524,13 +693,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                     hasAccent: true,
                                   ),
                                   if (loveConversations.isNotEmpty)
-                                    ...loveConversations.map(
-                                      (conv) => ConversationTile(
-                                        conversation: conv,
-                                        currentUserId: _activeUserId,
-                                        onTap: () => _openConversation(conv),
-                                      ),
-                                    )
+                                    ...loveConversations.map(_buildConversationItem)
                                   else
                                     _buildEmptyLoveCard(),
                                   const SizedBox(height: 14),
@@ -540,13 +703,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                     _buildSectionHeader(
                                       'CONVERSATIONS (${otherConversations.length})',
                                     ),
-                                    ...otherConversations.map(
-                                      (conv) => ConversationTile(
-                                        conversation: conv,
-                                        currentUserId: _activeUserId,
-                                        onTap: () => _openConversation(conv),
-                                      ),
-                                    ),
+                                    ...otherConversations.map(_buildConversationItem),
                                   ] else if (loveConversations.isEmpty) ...[
                                     const SizedBox(height: 32),
                                     _buildNoConversationsPlaceholder(),
@@ -560,19 +717,22 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _showNewConversationDialog,
+        onPressed: _openDiscover,
         backgroundColor: Colors.white,
         foregroundColor: Colors.black,
         elevation: 3,
         shape: const CircleBorder(),
-        tooltip: 'New conversation',
+        tooltip: 'Find people',
         child: const Icon(Icons.add, size: 28),
       ),
     );
   }
 
   Widget _buildInboxHeader() {
-    final currentUsername = widget.currentUser?.username ?? '@alex';
+    final currentUsername = widget.currentUser?.username ??
+        _resolvedCurrentUser?.username ??
+        _chatRepository.database.activeUsername ??
+        '';
     final cleanUsername = currentUsername.replaceFirst(RegExp(r'^@+'), '').trim();
     final avatarChar = cleanUsername.isNotEmpty
         ? cleanUsername[0].toUpperCase()
@@ -851,109 +1011,30 @@ class _InboxScreenState extends State<InboxScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32.0),
         child: Column(
-          children: const [
-            Icon(Icons.chat_bubble_outline, color: Colors.white30, size: 40),
-            SizedBox(height: 12),
-            Text(
+          children: [
+            const Icon(Icons.chat_bubble_outline, color: Colors.white30, size: 40),
+            const SizedBox(height: 12),
+            const Text(
               'No individual chats yet',
               style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
             ),
-            SizedBox(height: 4),
-            Text(
-              'Tap the + button below to start a private conversation.',
+            const SizedBox(height: 4),
+            const Text(
+              'Find someone by username to start a private, end-to-end encrypted conversation.',
               style: TextStyle(color: Colors.white54, fontSize: 13),
               textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const ValueKey('inbox_find_people_button'),
+              onPressed: _openDiscover,
+              icon: const Icon(Icons.person_search, size: 18),
+              label: const Text('Find people'),
             ),
           ],
         ),
       ),
     );
   }
-}
 
-/// Dedicated dialog widget with managed controller lifecycle to prevent
-/// 'TextEditingController used after being disposed' assertions during pop animations.
-class _NewConversationDialog extends StatefulWidget {
-  final Future<void> Function(String username) onStartChat;
-
-  const _NewConversationDialog({required this.onStartChat});
-
-  @override
-  State<_NewConversationDialog> createState() => _NewConversationDialogState();
-}
-
-class _NewConversationDialogState extends State<_NewConversationDialog> {
-  late final TextEditingController _usernameController;
-
-  @override
-  void initState() {
-    super.initState();
-    _usernameController = TextEditingController();
-  }
-
-  @override
-  void dispose() {
-    _usernameController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: const Color(0xFF242424),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      title: const Text(
-        'Start a Conversation',
-        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Enter username to start a private one-on-one chat:',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 14),
-          Container(
-            decoration: BoxDecoration(
-              color: const Color(0xFF383838),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-            child: TextField(
-              controller: _usernameController,
-              style: const TextStyle(color: Colors.white),
-              cursorColor: Colors.white,
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                prefixText: '@',
-                prefixStyle: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-                hintText: 'username',
-                hintStyle: TextStyle(color: Colors.white38),
-              ),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: Colors.black,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          ),
-          onPressed: () => widget.onStartChat(_usernameController.text),
-          child: const Text('Start Chat', style: TextStyle(fontWeight: FontWeight.bold)),
-        ),
-      ],
-    );
-  }
 }

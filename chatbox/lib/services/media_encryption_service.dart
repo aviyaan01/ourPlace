@@ -6,6 +6,36 @@ import 'package:chatbox/models/media_attachment.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:cryptography/cryptography.dart';
 
+/// Prefix marking [MediaAttachment.encryptedMediaKey] as an inline per-blob
+/// AES-256-GCM key (protected by the surrounding E2EE message payload) rather
+/// than an ECDH-wrapped key.
+const String kInlineMediaKeyPrefix = 'raw:';
+
+/// Decrypt a blob encrypted with an inline per-blob key (see [kInlineMediaKeyPrefix]).
+Future<Uint8List> decryptInlineKeyedMedia({
+  required List<int> ciphertextBytes,
+  required MediaAttachment attachment,
+}) async {
+  final keyField = attachment.encryptedMediaKey;
+  if (keyField == null ||
+      !keyField.startsWith(kInlineMediaKeyPrefix) ||
+      attachment.nonce == null ||
+      attachment.mac == null) {
+    throw const SecurityException(
+      'Incomplete media encryption metadata',
+      code: 'INVALID_MEDIA_METADATA',
+    );
+  }
+  final key = base64Decode(keyField.substring(kInlineMediaKeyPrefix.length));
+  final plain = await CryptoKeyUtils.decryptAesGcmBytes(
+    ciphertext: ciphertextBytes,
+    nonce: base64Decode(attachment.nonce!),
+    mac: base64Decode(attachment.mac!),
+    secretKey: SecretKey(key),
+  );
+  return Uint8List.fromList(plain);
+}
+
 /// Encapsulates the encrypted binary blob alongside its descriptor metadata
 class EncryptedMediaPackage {
   final Uint8List encryptedBytes;

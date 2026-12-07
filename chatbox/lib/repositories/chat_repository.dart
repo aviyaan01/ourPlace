@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:chatbox/core/config/app_environment.dart';
 import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/errors/app_exception.dart';
+import 'package:chatbox/core/utils/crypto_key_utils.dart';
+import 'package:cryptography/cryptography.dart';
 import 'package:chatbox/database/local_database.dart';
-import 'package:chatbox/models/encrypted_payload.dart';
 import 'package:chatbox/models/media_attachment.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:chatbox/repositories/conversation_repository.dart';
@@ -94,7 +96,40 @@ class LocalChatRepository implements ChatRepository {
   final CoupleFeaturesService _coupleFeaturesService;
   String? _activeUserId;
 
-  LocalChatRepository({
+  LocalChatRepository._({
+    required LocalDatabase database,
+    required ChatService chatService,
+    required EncryptionService? encryptionService,
+    required SyncService syncService,
+    required RealtimeService realtimeService,
+    required NotificationService notificationService,
+    required MediaRelayService mediaRelayService,
+    required MediaStorageService mediaStorageService,
+    required MediaEncryptionService mediaEncryptionService,
+    required LoveConnectionService loveConnectionService,
+    required ConversationSharingService conversationSharingService,
+    required CoupleFeaturesService coupleFeaturesService,
+  })  : _database = database,
+        _chatService = chatService,
+        _encryptionService = encryptionService,
+        _syncService = syncService,
+        _realtimeService = realtimeService,
+        _notificationService = notificationService,
+        _mediaRelayService = mediaRelayService,
+        _mediaStorageService = mediaStorageService,
+        _mediaEncryptionService = mediaEncryptionService,
+        _loveConnectionService = loveConnectionService,
+        _conversationSharingService = conversationSharingService,
+        _coupleFeaturesService = coupleFeaturesService;
+
+  /// Builds the repository so that every collaborator shares the SAME instances.
+  /// In particular the sync service must receive the love-connection, sharing and
+  /// couple-features services this repository exposes; otherwise inbound control
+  /// envelopes are acknowledged and silently dropped.
+  ///
+  /// In production, E2EE is always enabled (defaulting to the shared identity-key
+  /// service used by authentication) so payloads never leave the device in plaintext.
+  factory LocalChatRepository({
     LocalDatabase? database,
     ChatService? chatService,
     EncryptionService? encryptionService,
@@ -108,56 +143,65 @@ class LocalChatRepository implements ChatRepository {
     ConversationSharingService? conversationSharingService,
     CoupleFeaturesService? coupleFeaturesService,
     ConversationRepository? conversationRepository,
-  })  : _database = database ?? LocalDatabase(),
-        _chatService = chatService ?? ChatService(),
-        _encryptionService = encryptionService,
-        _notificationService = notificationService ?? DefaultNotificationService(),
-        _mediaRelayService = mediaRelayService ?? DefaultMediaRelayService(),
-        _mediaStorageService = mediaStorageService ?? DefaultMediaStorageService(),
-        _mediaEncryptionService = mediaEncryptionService ?? StandardMediaEncryptionService(),
-        _loveConnectionService = loveConnectionService ??
-            DefaultLoveConnectionService(
-              database: database ?? LocalDatabase(),
-              relayService: (chatService ?? ChatService()).relayService,
-              conversationRepository: conversationRepository ??
-                  LocalConversationRepository(database: database),
-            ),
-        _conversationSharingService = conversationSharingService ??
-            DefaultConversationSharingService(
-              relayService: (chatService ?? ChatService()).relayService,
-              encryptionService: encryptionService,
-              localDatabase: database ?? LocalDatabase(),
-              loveConnectionService: loveConnectionService ??
-                  DefaultLoveConnectionService(
-                    database: database ?? LocalDatabase(),
-                    relayService: (chatService ?? ChatService()).relayService,
-                    conversationRepository: conversationRepository ??
-                        LocalConversationRepository(database: database),
-                  ),
-            ),
-        _syncService = syncService ??
-            DefaultSyncService(
-              database: database ?? LocalDatabase(),
-              chatService: chatService ?? ChatService(),
-              encryptionService: encryptionService,
-              notificationService: notificationService ?? DefaultNotificationService(),
-              mediaRelayService: mediaRelayService ?? DefaultMediaRelayService(),
-              mediaStorageService: mediaStorageService ?? DefaultMediaStorageService(),
-              mediaEncryptionService: mediaEncryptionService ?? StandardMediaEncryptionService(),
-              loveConnectionService: loveConnectionService,
-              conversationSharingService: conversationSharingService,
-              coupleFeaturesService: coupleFeaturesService,
-            ),
-        _realtimeService = realtimeService ??
-            DefaultRealtimeService(
-              chatService: chatService ?? ChatService(),
-            ),
-        _coupleFeaturesService = coupleFeaturesService ??
-            DefaultCoupleFeaturesService(
-              localDatabase: database ?? LocalDatabase(),
-              relayService: (chatService ?? ChatService()).relayService,
-              encryptionService: encryptionService,
-            );
+  }) {
+    final db = database ?? LocalDatabase();
+    final chat = chatService ?? ChatService();
+    final enc = encryptionService ??
+        (AppEnvironment.isProduction ? StandardE2EEEncryptionService.instance : null);
+    final notifications = notificationService ?? DefaultNotificationService();
+    final mediaRelay = mediaRelayService ?? DefaultMediaRelayService();
+    final mediaStorage = mediaStorageService ?? DefaultMediaStorageService();
+    final mediaEnc = mediaEncryptionService ?? StandardMediaEncryptionService();
+    final loveConn = loveConnectionService ??
+        DefaultLoveConnectionService(
+          database: db,
+          relayService: chat.relayService,
+          conversationRepository:
+              conversationRepository ?? LocalConversationRepository(database: database),
+        );
+    final sharing = conversationSharingService ??
+        DefaultConversationSharingService(
+          relayService: chat.relayService,
+          encryptionService: enc,
+          localDatabase: db,
+          loveConnectionService: loveConn,
+        );
+    final couple = coupleFeaturesService ??
+        DefaultCoupleFeaturesService(
+          localDatabase: db,
+          relayService: chat.relayService,
+          encryptionService: enc,
+        );
+    final sync = syncService ??
+        DefaultSyncService(
+          database: db,
+          chatService: chat,
+          encryptionService: enc,
+          notificationService: notifications,
+          mediaRelayService: mediaRelay,
+          mediaStorageService: mediaStorage,
+          mediaEncryptionService: mediaEnc,
+          loveConnectionService: loveConn,
+          conversationSharingService: sharing,
+          coupleFeaturesService: couple,
+        );
+    final realtime = realtimeService ?? DefaultRealtimeService(chatService: chat);
+
+    return LocalChatRepository._(
+      database: db,
+      chatService: chat,
+      encryptionService: enc,
+      syncService: sync,
+      realtimeService: realtime,
+      notificationService: notifications,
+      mediaRelayService: mediaRelay,
+      mediaStorageService: mediaStorage,
+      mediaEncryptionService: mediaEnc,
+      loveConnectionService: loveConn,
+      conversationSharingService: sharing,
+      coupleFeaturesService: couple,
+    );
+  }
 
   @override
   CoupleFeaturesService get coupleFeaturesService => _coupleFeaturesService;
@@ -229,40 +273,39 @@ class LocalChatRepository implements ChatRepository {
   /// 2. Active Love Connection partner public key
   /// 3. Global Firebase User Directory lookup
   Future<String?> resolveRecipientPublicKey(String recipientUsername) async {
-    // 1. Check local device database
-    final recipientAccount =
-        await _database.getAccountByUsername(recipientUsername);
-    if (recipientAccount?.publicIdentityKey != null &&
-        recipientAccount!.publicIdentityKey!.isNotEmpty) {
-      return recipientAccount.publicIdentityKey;
+    // 1. Own accounts registered on this device
+    final localAccount = await _database.getAccountByUsername(recipientUsername);
+    if (localAccount?.publicIdentityKey != null &&
+        localAccount!.publicIdentityKey!.isNotEmpty) {
+      return localAccount.publicIdentityKey;
     }
 
-    // 2. Check active Love Connection
+    // 2. Global directory. Preferred over the Love Connection copy because only
+    //    the account owner can write it (enforced by RTDB rules), whereas the
+    //    Love Connection key arrived in an unauthenticated relay payload and may
+    //    be stale after the partner changes device.
+    try {
+      final profile = await DefaultUserDirectoryService().lookupProfile(recipientUsername);
+      if (profile != null && profile.publicIdentityKey.isNotEmpty) {
+        return profile.publicIdentityKey;
+      }
+    } catch (_) {}
+
+    // 3. Fallback: key captured during the Love Connection handshake
     try {
       final loveConn = await _loveConnectionService.getLoveConnection();
       if (loveConn != null &&
           loveConn.partnerPublicKey != null &&
-          loveConn.partnerPublicKey!.isNotEmpty) {
-        final normPartner = HashUtils.normalizeUsername(loveConn.partnerUsername);
-        final normRecipient = HashUtils.normalizeUsername(recipientUsername);
-        if (normPartner == normRecipient) {
-          return loveConn.partnerPublicKey;
-        }
-      }
-    } catch (_) {}
-
-    // 3. Fallback to global user directory
-    try {
-      final profile =
-          await DefaultUserDirectoryService().lookupProfile(recipientUsername);
-      if (profile?.publicIdentityKey != null &&
-          profile!.publicIdentityKey.isNotEmpty) {
-        return profile.publicIdentityKey;
+          loveConn.partnerPublicKey!.isNotEmpty &&
+          HashUtils.normalizeUsername(loveConn.partnerUsername) ==
+              HashUtils.normalizeUsername(recipientUsername)) {
+        return loveConn.partnerPublicKey;
       }
     } catch (_) {}
 
     return null;
   }
+
 
   @override
   Future<List<ChatMessage>> getMessages(String partnerId, {String? currentUserId}) {
@@ -377,14 +420,37 @@ class LocalChatRepository implements ChatRepository {
       type: att.type,
     );
 
-    // 2. Upload media blob to ephemeral relay
-    final blobId = 'blob_${message.id}_${DateTime.now().millisecondsSinceEpoch}';
-    final remoteUrl = await _mediaRelayService.uploadEncryptedBlob(blobId, mediaBytes);
+    // 2. Encrypt the blob client-side before it leaves the device. A fresh
+    //    random AES-256-GCM key is used per attachment; the key, nonce and MAC
+    //    travel inside the attachment descriptor, which is itself carried in the
+    //    E2EE message payload, so the cloud only ever stores ciphertext.
+    List<int> uploadBytes = mediaBytes;
+    String? mediaKey;
+    String? mediaNonce;
+    String? mediaMac;
+    if (_encryptionService != null) {
+      final key = CryptoKeyUtils.generateNonce(32);
+      final box = await CryptoKeyUtils.encryptAesGcmBytes(
+        bytes: mediaBytes,
+        secretKey: SecretKey(key),
+      );
+      uploadBytes = box.cipherText;
+      mediaKey = '$kInlineMediaKeyPrefix${base64Encode(key)}';
+      mediaNonce = base64Encode(box.nonce);
+      mediaMac = base64Encode(box.mac.bytes);
+    }
 
-    // 3. Update attachment descriptor with localPath and remoteUrl
+    // 3. Upload media blob to ephemeral relay
+    final blobId = 'blob_${message.id}_${DateTime.now().millisecondsSinceEpoch}';
+    final remoteUrl = await _mediaRelayService.uploadEncryptedBlob(blobId, uploadBytes);
+
+    // 4. Update attachment descriptor with localPath, remoteUrl and key material
     final resolvedAttachment = att.copyWith(
       localPath: localPath,
       remoteUrl: remoteUrl,
+      encryptedMediaKey: mediaKey,
+      nonce: mediaNonce,
+      mac: mediaMac,
     );
 
     final resolvedMessage = message.copyWith(
@@ -411,12 +477,12 @@ class LocalChatRepository implements ChatRepository {
           senderKey = (await resolveRecipientPublicKey(rawMessage.senderId)) ?? '';
         }
 
-        // If still empty, extract directly from ciphertext envelope metadata
+        // Never trust the key embedded in the payload (sender-chosen).
         if (senderKey.isEmpty) {
-          try {
-            final envelope = EncryptedPayload.deserialize(rawMessage.text);
-            senderKey = envelope.senderPublicKey;
-          } catch (_) {}
+          throw SecurityException(
+            'No verified public key for ${rawMessage.senderId}',
+            code: 'MISSING_SENDER_KEY',
+          );
         }
 
         final cleartext = await enc.decryptPayload(
@@ -440,8 +506,14 @@ class LocalChatRepository implements ChatRepository {
         } catch (_) {
           decryptedMessage = rawMessage.copyWith(text: cleartext);
         }
-      } catch (_) {
-        // Fallback to raw text if decryption fails or message is unencrypted
+      } catch (e) {
+        // Never persist the raw ciphertext as if it were the message text:
+        // it would show garbage in the chat and leak the envelope into the
+        // conversation history. Let the caller retry or quarantine instead.
+        throw SecurityException(
+          'Could not decrypt message ${rawMessage.id}: $e',
+          code: 'DECRYPT_FAILED',
+        );
       }
     }
 
@@ -458,63 +530,16 @@ class LocalChatRepository implements ChatRepository {
   @override
   Stream<ChatMessage> listenToIncomingRelayMessages(
       String currentUserId) async* {
-    final seenIds = <String>{};
-
+    // Delegate to the sync pipeline instead of running a second, competing
+    // one: the old inline loop raced the sync listener on the same envelopes
+    // and ACKed love/share/reaction signals without ever handling them.
     await for (final envelopes
         in _chatService.watchPendingRelayEnvelopes(currentUserId)) {
-      for (final envelope in envelopes) {
-        if (!seenIds.contains(envelope.id)) {
-          seenIds.add(envelope.id);
-
-          if (envelope.isDeliveryReceipt) {
-            await _database.updateMessageStatusIfProgressing(
-              envelope.targetMessageId,
-              MessageStatus.delivered,
-            );
-            await _chatService.acknowledgeAndPurge(envelope.id, recipientId: currentUserId);
-            continue;
-          }
-
-          if (envelope.isReadReceipt) {
-            await _database.updateMessageStatusIfProgressing(
-              envelope.targetMessageId,
-              MessageStatus.read,
-            );
-            await _chatService.acknowledgeAndPurge(envelope.id, recipientId: currentUserId);
-            continue;
-          }
-
-          if (envelope.isTypingSignal ||
-              envelope.isPresenceSignal ||
-              envelope.isSignalEnvelope) {
-            await _chatService.acknowledgeAndPurge(envelope.id, recipientId: currentUserId);
-            continue;
-          }
-
-          final raw = ChatMessage(
-            id: envelope.id,
-            senderId: envelope.senderId,
-            recipientId: envelope.recipientId,
-            text: envelope.ciphertextPayload,
-            timestamp: envelope.timestamp,
-            status: MessageStatus.delivered,
-          );
-
-          final decrypted = await processIncomingMessage(raw);
-
-          // Acknowledge and purge immediately
-          await _chatService.acknowledgeAndPurge(envelope.id,
-              recipientId: currentUserId);
-
-          // Emit delivery receipt
-          await _syncService.sendDeliveryReceipt(
-            messageId: envelope.id,
-            recipientId: envelope.senderId,
-            senderId: currentUserId,
-          );
-
-          yield decrypted;
-        }
+      if (envelopes.isEmpty) continue;
+      final processed =
+          await _syncService.processInboundEnvelopes(currentUserId: currentUserId);
+      for (final message in processed) {
+        yield message;
       }
     }
   }

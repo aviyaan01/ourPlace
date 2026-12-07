@@ -23,7 +23,7 @@ abstract class RelayService {
   ///
   /// Returns `true` if the message was successfully removed from the remote queue.
   Future<bool> acknowledgeAndPurge(String messageId,
-      {required String recipientId});
+      {required String recipientId, String? pushId});
 
   /// Get the current number of pending ephemeral messages in a recipient's queue
   Future<int> getPendingQueueCount(String recipientId);
@@ -117,7 +117,7 @@ class InMemoryFirebaseRelayService implements RelayService {
 
   @override
   Future<bool> acknowledgeAndPurge(String messageId,
-      {required String recipientId}) async {
+      {required String recipientId, String? pushId}) async {
     final queue = _queues[recipientId];
     if (queue == null) return false;
 
@@ -209,9 +209,9 @@ class FirestoreRelayService implements RelayService {
 
   @override
   Future<bool> acknowledgeAndPurge(String messageId,
-      {required String recipientId}) {
+      {required String recipientId, String? pushId}) {
     return _fallbackRelay.acknowledgeAndPurge(messageId,
-        recipientId: recipientId);
+        recipientId: recipientId, pushId: pushId);
   }
 
   @override
@@ -249,8 +249,10 @@ class DefaultRelayService implements RelayService {
       _delegate.watchPendingMessages(recipientId);
 
   @override
-  Future<bool> acknowledgeAndPurge(String messageId, {required String recipientId}) =>
-      _delegate.acknowledgeAndPurge(messageId, recipientId: recipientId);
+  Future<bool> acknowledgeAndPurge(String messageId,
+          {required String recipientId, String? pushId}) =>
+      _delegate.acknowledgeAndPurge(messageId,
+          recipientId: recipientId, pushId: pushId);
 
   @override
   Future<int> getPendingQueueCount(String recipientId) =>
