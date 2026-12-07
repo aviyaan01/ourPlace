@@ -73,6 +73,7 @@ class UserAccount {
 
   /// Return copy with updated fields
   UserAccount copyWith({
+    String? accountId,
     String? passwordHash,
     String? salt,
     String? publicIdentityKey,
@@ -80,7 +81,7 @@ class UserAccount {
     String? recoveryKeySalt,
   }) {
     return UserAccount(
-      accountId: accountId,
+      accountId: accountId ?? this.accountId,
       username: username,
       passwordHash: passwordHash ?? this.passwordHash,
       salt: salt ?? this.salt,

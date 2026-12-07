@@ -14,6 +14,7 @@ import 'package:chatbox/services/app_lock_service.dart';
 import 'package:chatbox/services/auth_service.dart';
 import 'package:chatbox/services/encryption_service.dart';
 import 'package:chatbox/services/notification_service.dart';
+import 'package:chatbox/services/server_connection_service.dart';
 import 'package:chatbox/widgets/top_notification_banner.dart';
 
 /// Top-level InheritedWidget providing application-wide dependency injection
@@ -84,11 +85,15 @@ void main() async {
       );
       rtdb.setPersistenceEnabled(true);
       rtdb.setPersistenceCacheSizeBytes(100 * 1024 * 1024);
+      rtdb.goOnline();
     } catch (_) {
       try {
         FirebaseDatabase.instance.setPersistenceEnabled(true);
+        FirebaseDatabase.instance.goOnline();
       } catch (_) {}
     }
+
+    ServerConnectionService.instance.ensureStarted();
 
     // Activate Firebase App Check (Play Integrity in release, Debug provider in debug)
     try {

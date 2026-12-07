@@ -10,6 +10,7 @@ import 'package:chatbox/models/user_account.dart';
 import 'package:chatbox/services/access_throttling_service.dart';
 import 'package:chatbox/services/encryption_service.dart';
 import 'package:chatbox/services/secure_storage_service.dart';
+import 'package:chatbox/services/server_connection_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -373,10 +374,13 @@ class LocalAuthService implements AuthService {
         }
       }
       if (firebaseUid != null && firebaseUid.isNotEmpty) {
+        ServerConnectionService.instance.clearAuthConfigurationMissing();
         // Ensure Firebase ID token is minted before RTDB writes evaluate auth.uid / auth.token.email
         try {
           await firebaseUser?.getIdToken(true);
         } catch (_) {}
+      } else {
+        ServerConnectionService.instance.markAuthConfigurationMissing();
       }
     }
 
@@ -513,6 +517,7 @@ class LocalAuthService implements AuthService {
 
     // 2. Authenticate with Firebase Auth if available
     String? firebaseUid;
+    bool upgradedFromLocal = false;
     if (Firebase.apps.isNotEmpty) {
       try {
         final cred = await FirebaseAuth.instance.signInWithEmailAndPassword(
@@ -520,6 +525,9 @@ class LocalAuthService implements AuthService {
           password: password,
         );
         firebaseUid = cred.user?.uid;
+        if (firebaseUid != null && firebaseUid.isNotEmpty) {
+          ServerConnectionService.instance.clearAuthConfigurationMissing();
+        }
         try {
           await cred.user?.getIdToken(true);
         } catch (_) {}
@@ -534,7 +542,42 @@ class LocalAuthService implements AuthService {
             if (localAcc != null &&
                 !_isFirebaseBacked(localAcc) &&
                 localAcc.verifyPassword(password)) {
-              debugPrint('LocalAuthService: Signing in local-only account $normalized');
+              // If Firebase Auth is now enabled on the project, upgrade the
+              // local-only account to a real Firebase Auth UID preserving E2EE keys.
+              try {
+                final created = await FirebaseAuth.instance
+                    .createUserWithEmailAndPassword(
+                  email: syntheticEmail,
+                  password: password,
+                );
+                final newUid = created.user?.uid;
+                if (newUid != null && newUid.isNotEmpty) {
+                  try {
+                    await created.user?.getIdToken(true);
+                  } catch (_) {}
+                  firebaseUid = newUid;
+                  upgradedFromLocal = true;
+                  ServerConnectionService.instance.clearAuthConfigurationMissing();
+                  debugPrint(
+                    'LocalAuthService: Upgraded local account $normalized (${localAcc.accountId} -> $newUid)',
+                  );
+                }
+              } on FirebaseAuthException catch (upgradeEx) {
+                if (_isFirebaseAuthNotConfigured(upgradeEx)) {
+                  ServerConnectionService.instance.markAuthConfigurationMissing();
+                }
+                debugPrint(
+                  'LocalAuthService: Local account $normalized staying local-only ($upgradeEx)',
+                );
+              } catch (upgradeErr) {
+                if (upgradeErr
+                    .toString()
+                    .toUpperCase()
+                    .contains('CONFIGURATION_NOT_FOUND')) {
+                  ServerConnectionService.instance.markAuthConfigurationMissing();
+                }
+                debugPrint('LocalAuthService: Signing in local-only account $normalized');
+              }
               break;
             }
             _throttlingService.recordFailedLogin(normalized);
@@ -560,6 +603,7 @@ class LocalAuthService implements AuthService {
             break;
           default:
             if (_isFirebaseAuthNotConfigured(authEx)) {
+              ServerConnectionService.instance.markAuthConfigurationMissing();
               debugPrint('LocalAuthService: Firebase Auth not configured ($authEx); falling back to local verifier');
               break;
             }
@@ -571,6 +615,9 @@ class LocalAuthService implements AuthService {
         }
       } catch (e) {
         if (e is AuthException) rethrow;
+        if (e.toString().toUpperCase().contains('CONFIGURATION_NOT_FOUND')) {
+          ServerConnectionService.instance.markAuthConfigurationMissing();
+        }
         // Platform/transport errors outside FirebaseAuthException: treat as offline.
         debugPrint('LocalAuthService: Firebase login notice: $e');
       }
@@ -578,6 +625,17 @@ class LocalAuthService implements AuthService {
 
     // 3. Retrieve account by username from local SQLite
     UserAccount? account = await _db.getAccountByUsername(normalized);
+    if (upgradedFromLocal && account != null && firebaseUid != null) {
+      final oldId = account.accountId;
+      final existingPriv = await _secureStorage.read('e2ee_priv_key_$oldId');
+      final existingPub = await _secureStorage.read('e2ee_pub_key_$oldId');
+      if (existingPriv != null && existingPub != null) {
+        await _secureStorage.write('e2ee_priv_key_$firebaseUid', existingPriv);
+        await _secureStorage.write('e2ee_pub_key_$firebaseUid', existingPub);
+      }
+      account = account.copyWith(accountId: firebaseUid);
+      await _db.replaceAccountId(oldId, account);
+    }
 
     // If account not found locally but Firebase login succeeded (e.g. secondary phone / reinstall)
     if (account == null && firebaseUid != null) {

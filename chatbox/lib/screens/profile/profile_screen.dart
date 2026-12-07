@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/core/utils/recovery_key_utils.dart';
 import 'package:chatbox/database/local_database.dart';
@@ -13,6 +15,7 @@ import 'package:chatbox/services/love_connection_service.dart';
 import 'package:chatbox/widgets/claim_love_code_dialog.dart';
 import 'package:chatbox/services/notification_service.dart';
 import 'package:chatbox/services/realtime_service.dart';
+import 'package:chatbox/services/server_connection_service.dart';
 import 'package:chatbox/screens/auth/app_lock_screen.dart';
 import 'package:chatbox/screens/auth/passcode_setup_screen.dart';
 import 'package:chatbox/screens/couple/couple_milestones_screen.dart';
@@ -60,6 +63,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _notificationsEnabled = true;
   bool _discreetModeEnabled = true;
   bool _soundEnabled = true;
+  StreamSubscription<ServerConnectionStatus>? _connectionSub;
+  ServerConnectionStatus _connectionStatus =
+      ServerConnectionService.instance.currentStatus;
+  bool _checkingConnection = false;
 
   @override
   void initState() {
@@ -76,7 +83,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _discreetModeEnabled =
         _notificationService.settings.hidePreviewOnLockScreen;
     _soundEnabled = _notificationService.settings.soundEnabled;
+    _connectionStatus = ServerConnectionService.instance.currentStatus;
+    _connectionSub = ServerConnectionService.instance.statusStream.listen((status) {
+      if (mounted) {
+        setState(() => _connectionStatus = status);
+      }
+    });
     _loadSecuritySettings();
+  }
+
+  @override
+  void dispose() {
+    _connectionSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _handleCheckConnection() async {
+    if (_checkingConnection) return;
+    setState(() => _checkingConnection = true);
+    final updated = await ServerConnectionService.instance.reconnect();
+    final activeUser = widget.currentUser?.username;
+    if (activeUser != null && activeUser.isNotEmpty) {
+      try {
+        await widget.chatRepository?.syncService.reconcile(currentUserId: activeUser);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _connectionStatus = updated;
+      _checkingConnection = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Server status: ${updated.statusLabel}'),
+        backgroundColor: const Color(0xFF2E2E2E),
+      ),
+    );
   }
 
   Future<void> _updateNotificationSettings() async {
@@ -1193,6 +1235,127 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           label: const Text(
                             'Test Private Notification',
                             style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Color(0xFF444444)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+
+              /// Server Connection Diagnostic & Reconnect Card
+              Material(
+                color: const Color(0xFF242424),
+                borderRadius: BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: Padding(
+                  padding: const EdgeInsets.all(18.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            _connectionStatus.isFullyConnected
+                                ? Icons.cloud_done_outlined
+                                : (_connectionStatus.rtdbConnected
+                                      ? Icons.cloud_queue_outlined
+                                      : Icons.cloud_off_outlined),
+                            color: _connectionStatus.isFullyConnected
+                                ? const Color(0xFF00E676)
+                                : (_connectionStatus.rtdbConnected
+                                      ? Colors.amberAccent
+                                      : Colors.redAccent),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Server Connection',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            key: const ValueKey('profile_server_status_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1A1A1A),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              _connectionStatus.statusLabel,
+                              style: TextStyle(
+                                color: _connectionStatus.isFullyConnected
+                                    ? const Color(0xFF00E676)
+                                    : (_connectionStatus.rtdbConnected
+                                          ? Colors.amberAccent
+                                          : Colors.white70),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _connectionStatus.detailMessage,
+                        style: const TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12.5,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Endpoint: ${AppConstants.firebaseDatabaseUrl}',
+                        style: TextStyle(
+                          color: Colors.white38,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 42,
+                        child: OutlinedButton.icon(
+                          onPressed: _checkingConnection ? null : _handleCheckConnection,
+                          icon: _checkingConnection
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white70,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.refresh_rounded,
+                                  color: Colors.white70,
+                                  size: 16,
+                                ),
+                          label: Text(
+                            _checkingConnection
+                                ? 'Checking server...'
+                                : 'Check & Reconnect Server',
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 13.5,
                             ),

@@ -264,38 +264,64 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
 
   @override
   Future<void> publishProfile(DirectoryProfile profile) async {
-    try {
-      await _ensureAuth();
-      final currentUid = _auth.currentUser?.uid;
-      final rawHandle = HashUtils.rawUsername(profile.username);
-      final normalized = HashUtils.normalizeUsername(profile.username);
+    await _ensureAuth();
+    final currentUid = _auth.currentUser?.uid;
+    final rawHandle = HashUtils.rawUsername(profile.username);
+    final normalized = HashUtils.normalizeUsername(profile.username);
 
-      final effectiveProfile = (currentUid != null && currentUid.isNotEmpty && profile.accountId != currentUid)
-          ? profile.copyWith(accountId: currentUid, username: normalized)
-          : profile.copyWith(username: normalized);
+    final effectiveProfile = (currentUid != null &&
+            currentUid.isNotEmpty &&
+            profile.accountId != currentUid)
+        ? profile.copyWith(accountId: currentUid, username: normalized)
+        : profile.copyWith(username: normalized);
 
-      // 1. Write to /users/{uid}/profile
-      if (effectiveProfile.accountId.isNotEmpty) {
-        await _database.ref('users').child(effectiveProfile.accountId).child('profile').set({
+    bool wroteAny = false;
+    Object? lastError;
+
+    // 1. Write to /users/{uid}/profile only when authenticated as that UID.
+    // Isolated in its own try/catch so rules on /users never block /directory.
+    if (currentUid != null &&
+        currentUid.isNotEmpty &&
+        effectiveProfile.accountId == currentUid) {
+      try {
+        await _database
+            .ref('users')
+            .child(effectiveProfile.accountId)
+            .child('profile')
+            .set({
           'username': normalized,
           'publicIdentityKey': effectiveProfile.publicIdentityKey,
           'createdAt': ServerValue.timestamp,
         });
+        wroteAny = true;
+      } catch (e) {
+        lastError = e;
+        debugPrint('FirebaseUserDirectoryService: /users profile write notice: $e');
       }
-
-      // 2. Write to /directory/{normalized} for backward compatibility
-      await _dirRef(effectiveProfile.username).set(effectiveProfile.toJson());
-
-      // Update in-memory caches
-      _profileCache[rawHandle] = _ProfileCacheEntry(effectiveProfile, DateTime.now());
-      _profileCache[normalized] = _ProfileCacheEntry(effectiveProfile, DateTime.now());
-      _uidCache[rawHandle] = effectiveProfile.accountId;
-
-      debugPrint('FirebaseUserDirectoryService: Successfully published profile for ${effectiveProfile.username} (UID: ${effectiveProfile.accountId})');
-    } catch (e) {
-      debugPrint('FirebaseUserDirectoryService: publishProfile error: $e');
-      rethrow;
     }
+
+    // 2. Write to /directory/{normalized} independently for discovery fallback.
+    try {
+      await _dirRef(effectiveProfile.username).set(effectiveProfile.toJson());
+      wroteAny = true;
+    } catch (e) {
+      lastError = e;
+      debugPrint('FirebaseUserDirectoryService: /directory write notice: $e');
+    }
+
+    if (!wroteAny && lastError != null) {
+      debugPrint('FirebaseUserDirectoryService: publishProfile error: $lastError');
+      throw lastError;
+    }
+
+    // Update in-memory caches
+    _profileCache[rawHandle] = _ProfileCacheEntry(effectiveProfile, DateTime.now());
+    _profileCache[normalized] = _ProfileCacheEntry(effectiveProfile, DateTime.now());
+    _uidCache[rawHandle] = effectiveProfile.accountId;
+
+    debugPrint(
+      'FirebaseUserDirectoryService: Successfully published profile for ${effectiveProfile.username} (UID: ${effectiveProfile.accountId})',
+    );
   }
 
   @override
@@ -313,27 +339,30 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
     try {
       await _ensureAuth();
 
-      // 1. Resolve UID via /usernames/{raw}
-      String? uid = await lookupUidByUsername(raw);
-
-      if (uid != null && uid.isNotEmpty) {
-        final profileSnap = await _database.ref('users').child(uid).child('profile').get();
-        if (profileSnap.exists && profileSnap.value is Map) {
-          final map = Map<String, dynamic>.from(profileSnap.value as Map);
-          final profile = DirectoryProfile(
-            accountId: uid,
-            username: map['username'] as String? ?? normalized,
-            publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
-            lastSeen: DateTime.now(),
-          );
-          _profileCache[raw] = _ProfileCacheEntry(profile, DateTime.now());
-          _profileCache[normalized] = _ProfileCacheEntry(profile, DateTime.now());
-          _trimCache(_profileCache);
-          return profile;
+      // 1. Resolve UID via /usernames/{raw} -> /users/{uid}/profile
+      try {
+        final uid = await lookupUidByUsername(raw);
+        if (uid != null && uid.isNotEmpty) {
+          final profileSnap = await _database.ref('users').child(uid).child('profile').get();
+          if (profileSnap.exists && profileSnap.value is Map) {
+            final map = Map<String, dynamic>.from(profileSnap.value as Map);
+            final profile = DirectoryProfile(
+              accountId: uid,
+              username: map['username'] as String? ?? normalized,
+              publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
+              lastSeen: DateTime.now(),
+            );
+            _profileCache[raw] = _ProfileCacheEntry(profile, DateTime.now());
+            _profileCache[normalized] = _ProfileCacheEntry(profile, DateTime.now());
+            _trimCache(_profileCache);
+            return profile;
+          }
         }
+      } catch (e) {
+        debugPrint('FirebaseUserDirectoryService: /users lookup fallback to /directory: $e');
       }
 
-      // 2. Fallback: check legacy /directory node
+      // 2. Fallback: check /directory node
       final snapshot = await _dirRef(username).get();
       if (snapshot.exists && snapshot.value is Map) {
         final profile = DirectoryProfile.fromJson(
@@ -355,44 +384,89 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
   @override
   Future<List<DirectoryProfile>> browseUsers({int limit = 50}) async {
     await _ensureAuth();
-    final snap = await _database
-        .ref('usernames')
-        .orderByKey()
-        .limitToFirst(limit)
-        .get();
-    if (!snap.exists || snap.value is! Map) return const [];
+    final collected = <String, DirectoryProfile>{};
+    Object? primaryError;
 
-    final entries = Map<dynamic, dynamic>.from(snap.value as Map).entries.toList()
-      ..sort((a, b) => a.key.toString().compareTo(b.key.toString()));
-    final lookups = entries.map((entry) async {
-      final handle = entry.key.toString();
-      final uid = entry.value.toString();
-      _uidCache[handle] = uid;
-      final cached = _profileCache[handle];
-      if (cached != null && !cached.isExpired) return cached.profile;
-      try {
-        final profileSnap = await _database.ref('users').child(uid).child('profile').get();
-        if (!profileSnap.exists || profileSnap.value is! Map) return null;
-        final map = Map<String, dynamic>.from(profileSnap.value as Map);
-        final prof = DirectoryProfile(
-          accountId: uid,
-          username: map['username'] as String? ?? '@$handle',
-          publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
-          lastSeen: DateTime.now(),
-        );
-        _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
-        return prof;
-      } catch (_) {
-        return null;
+    // 1. Primary index: /usernames -> /users/{uid}/profile
+    try {
+      final snap = await _database
+          .ref('usernames')
+          .orderByKey()
+          .limitToFirst(limit)
+          .get();
+      if (snap.exists && snap.value is Map) {
+        final entries = Map<dynamic, dynamic>.from(snap.value as Map).entries.toList()
+          ..sort((a, b) => a.key.toString().compareTo(b.key.toString()));
+        final lookups = entries.map((entry) async {
+          final handle = entry.key.toString();
+          final uid = entry.value.toString();
+          _uidCache[handle] = uid;
+          final cached = _profileCache[handle];
+          if (cached != null && !cached.isExpired) return cached.profile;
+          try {
+            final profileSnap = await _database.ref('users').child(uid).child('profile').get();
+            if (!profileSnap.exists || profileSnap.value is! Map) return null;
+            final map = Map<String, dynamic>.from(profileSnap.value as Map);
+            final prof = DirectoryProfile(
+              accountId: uid,
+              username: map['username'] as String? ?? '@$handle',
+              publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
+              lastSeen: DateTime.now(),
+            );
+            _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
+            return prof;
+          } catch (_) {
+            return null;
+          }
+        });
+        final profiles = await Future.wait(lookups);
+        for (final prof in profiles.whereType<DirectoryProfile>()) {
+          if (prof.publicIdentityKey.isNotEmpty) {
+            collected[HashUtils.rawUsername(prof.username)] = prof;
+          }
+        }
       }
-    });
-    final profiles = await Future.wait(lookups);
+    } catch (e) {
+      primaryError = e;
+      debugPrint('FirebaseUserDirectoryService: /usernames browse fallback to /directory: $e');
+    }
+
+    // 2. Fallback: /directory node (used when /usernames is empty or permission-denied)
+    if (collected.isEmpty) {
+      try {
+        final dirSnap = await _database
+            .ref('directory')
+            .orderByKey()
+            .limitToFirst(limit)
+            .get();
+        if (dirSnap.exists && dirSnap.value is Map) {
+          final rawMap = Map<dynamic, dynamic>.from(dirSnap.value as Map);
+          for (final entry in rawMap.entries) {
+            if (entry.value is Map) {
+              final prof = DirectoryProfile.fromJson(
+                Map<String, dynamic>.from(entry.value as Map),
+              );
+              final handle = HashUtils.rawUsername(prof.username);
+              if (handle.isNotEmpty && prof.publicIdentityKey.isNotEmpty) {
+                collected[handle] = prof;
+                _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
+                _profileCache[HashUtils.normalizeUsername(handle)] =
+                    _ProfileCacheEntry(prof, DateTime.now());
+              }
+            }
+          }
+        }
+      } catch (e) {
+        if (primaryError != null) {
+          debugPrint('FirebaseUserDirectoryService: browseUsers fallback error: $e');
+        }
+        rethrow;
+      }
+    }
+
     _trimCache(_profileCache);
-    // Accounts without a published key cannot receive encrypted messages yet.
-    return profiles
-        .whereType<DirectoryProfile>()
-        .where((p) => p.publicIdentityKey.isNotEmpty)
-        .toList();
+    final keys = collected.keys.toList()..sort();
+    return keys.take(limit).map((k) => collected[k]!).toList();
   }
 
   @override
@@ -420,55 +494,61 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
 
       // Requirement 1: Prefix search on /usernames using:
       // startAt(clean).endAt(clean + '\uf8ff').limitToFirst(20)
-      final usernamesSnapshot = await _database
-          .ref('usernames')
-          .orderByKey()
-          .startAt(clean)
-          .endAt('$clean\uf8ff')
-          .limitToFirst(20)
-          .get();
+      // Isolated in try/catch so permission-denied (when unauthenticated) still
+      // falls through to the /directory query below.
+      try {
+        final usernamesSnapshot = await _database
+            .ref('usernames')
+            .orderByKey()
+            .startAt(clean)
+            .endAt('$clean\uf8ff')
+            .limitToFirst(20)
+            .get();
 
-      if (usernamesSnapshot.exists && usernamesSnapshot.value is Map) {
-        final rawMap = Map<dynamic, dynamic>.from(usernamesSnapshot.value as Map);
-        final profileLookups = <Future<DirectoryProfile?>>[];
+        if (usernamesSnapshot.exists && usernamesSnapshot.value is Map) {
+          final rawMap = Map<dynamic, dynamic>.from(usernamesSnapshot.value as Map);
+          final profileLookups = <Future<DirectoryProfile?>>[];
 
-        for (final entry in rawMap.entries) {
-          final handle = entry.key.toString();
-          final uid = entry.value.toString();
-          _uidCache[handle] = uid;
+          for (final entry in rawMap.entries) {
+            final handle = entry.key.toString();
+            final uid = entry.value.toString();
+            _uidCache[handle] = uid;
 
-          // Check if profile is already cached
-          final cachedProfile = _profileCache[handle];
-          if (cachedProfile != null && !cachedProfile.isExpired) {
-            results[handle] = cachedProfile.profile;
-          } else {
-            profileLookups.add(
-              _database.ref('users').child(uid).child('profile').get().then((snap) {
-                if (snap.exists && snap.value is Map) {
-                  final map = Map<String, dynamic>.from(snap.value as Map);
-                  final prof = DirectoryProfile(
-                    accountId: uid,
-                    username: map['username'] as String? ?? '@$handle',
-                    publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
-                    lastSeen: DateTime.now(),
-                  );
-                  _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
-                  return prof;
-                }
-                return null;
-              }).catchError((_) => null),
-            );
+            // Check if profile is already cached
+            final cachedProfile = _profileCache[handle];
+            if (cachedProfile != null && !cachedProfile.isExpired) {
+              results[handle] = cachedProfile.profile;
+            } else {
+              profileLookups.add(
+                _database.ref('users').child(uid).child('profile').get().then((snap) {
+                  if (snap.exists && snap.value is Map) {
+                    final map = Map<String, dynamic>.from(snap.value as Map);
+                    final prof = DirectoryProfile(
+                      accountId: uid,
+                      username: map['username'] as String? ?? '@$handle',
+                      publicIdentityKey: map['publicIdentityKey'] as String? ?? '',
+                      lastSeen: DateTime.now(),
+                    );
+                    _profileCache[handle] = _ProfileCacheEntry(prof, DateTime.now());
+                    return prof;
+                  }
+                  return null;
+                }).catchError((_) => null),
+              );
+            }
           }
-        }
 
-        if (profileLookups.isNotEmpty) {
-          final fetched = await Future.wait(profileLookups);
-          for (final prof in fetched) {
-            if (prof != null) {
-              results[HashUtils.rawUsername(prof.username)] = prof;
+          if (profileLookups.isNotEmpty) {
+            final fetched = await Future.wait(profileLookups);
+            for (final prof in fetched) {
+              if (prof != null) {
+                results[HashUtils.rawUsername(prof.username)] = prof;
+              }
             }
           }
         }
+      } catch (e) {
+        debugPrint('FirebaseUserDirectoryService: /usernames search fallback to /directory: $e');
       }
 
       // Fallback: If /usernames returned 0 results, check /directory for backward compatibility
@@ -528,12 +608,14 @@ class FirebaseUserDirectoryService implements UserDirectoryService {
 
     try {
       await _ensureAuth();
-      final snap = await _database.ref('usernames').child(clean).get();
-      if (snap.exists && snap.value != null) {
-        final uid = snap.value.toString();
-        _uidCache[clean] = uid;
-        return uid;
-      }
+      try {
+        final snap = await _database.ref('usernames').child(clean).get();
+        if (snap.exists && snap.value != null) {
+          final uid = snap.value.toString();
+          _uidCache[clean] = uid;
+          return uid;
+        }
+      } catch (_) {}
 
       // Fallback: check /directory/@clean
       final dirSnap = await _dirRef(username).get();

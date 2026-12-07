@@ -914,6 +914,22 @@ class LocalDatabase {
         );
   }
 
+  /// Replaces an existing local-only account row (e.g. `acc_...`) with a
+  /// cloud-backed account ID inside a single transaction.
+  Future<void> replaceAccountId(
+    String oldAccountId,
+    UserAccount updatedAccount,
+  ) async {
+    await db.transaction(() async {
+      await (db.delete(db.userAccounts)
+            ..where((tbl) => tbl.accountId.equals(oldAccountId)))
+          .go();
+      await db.into(db.userAccounts).insertOnConflictUpdate(
+            _accountToCompanion(updatedAccount),
+          );
+    });
+  }
+
   /// Retrieve an account by username (normalizing with or without '@')
   Future<UserAccount?> getAccountByUsername(String username) async {
     final clean = username.trim().replaceAll('@', '').toLowerCase();

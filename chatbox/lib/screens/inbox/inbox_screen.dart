@@ -13,6 +13,7 @@ import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/repositories/conversation_repository.dart';
 import 'package:chatbox/screens/chat_screen.dart';
 import 'package:chatbox/widgets/conversation_tile.dart';
+import 'package:chatbox/services/server_connection_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
 
@@ -45,6 +46,9 @@ class _InboxScreenState extends State<InboxScreen> {
   StreamSubscription<List<Conversation>>? _conversationsSub;
   StreamSubscription<dynamic>? _notificationSub;
   StreamSubscription<LoveConnection?>? _loveConnectionSub;
+  StreamSubscription<ServerConnectionStatus>? _connectionSub;
+  ServerConnectionStatus _connectionStatus =
+      ServerConnectionService.instance.currentStatus;
 
   List<Conversation> _allConversations = [];
   List<Conversation> _filteredConversations = [];
@@ -79,6 +83,24 @@ class _InboxScreenState extends State<InboxScreen> {
     _subscribeUserStreams();
     _loadConversations();
     _ensureRelayListener();
+    _connectionStatus = ServerConnectionService.instance.currentStatus;
+    _connectionSub = ServerConnectionService.instance.statusStream.listen((status) {
+      final becameConnected =
+          !_connectionStatus.rtdbConnected && status.rtdbConnected;
+      if (mounted) {
+        setState(() {
+          _connectionStatus = status;
+        });
+      } else {
+        _connectionStatus = status;
+      }
+      if (becameConnected) {
+        final activeId = _activeUserId;
+        if (activeId.isNotEmpty && activeId != AppConstants.currentUserId) {
+          _chatRepository.syncService.reconcile(currentUserId: activeId);
+        }
+      }
+    });
   }
 
   void _subscribeUserStreams() {
@@ -196,6 +218,7 @@ class _InboxScreenState extends State<InboxScreen> {
     _conversationsSub?.cancel();
     _notificationSub?.cancel();
     _loveConnectionSub?.cancel();
+    _connectionSub?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
     super.dispose();
@@ -270,6 +293,89 @@ class _InboxScreenState extends State<InboxScreen> {
         _isSearchingRemote = false;
       });
     }
+  }
+
+  Future<void> _refreshInboxAndConnection() async {
+    final status = await ServerConnectionService.instance.reconnect();
+    if (mounted) {
+      setState(() {
+        _connectionStatus = status;
+      });
+    }
+    final activeId = _activeUserId;
+    if (activeId.isNotEmpty && activeId != AppConstants.currentUserId) {
+      try {
+        await _chatRepository.syncService.reconcile(currentUserId: activeId);
+      } catch (_) {}
+    }
+    await _loadConversations();
+  }
+
+  void _showConnectionDetailsDialog() {
+    final status = _connectionStatus;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF242424),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Icon(
+              status.isFullyConnected
+                  ? Icons.cloud_done_outlined
+                  : (status.rtdbConnected
+                        ? Icons.cloud_queue_outlined
+                        : Icons.cloud_off_outlined),
+              color: status.isFullyConnected
+                  ? const Color(0xFF00E676)
+                  : (status.rtdbConnected ? Colors.amberAccent : Colors.redAccent),
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Server: ${status.statusLabel}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          status.detailMessage,
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: Colors.black,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              final updated = await ServerConnectionService.instance.reconnect();
+              if (!mounted) return;
+              setState(() => _connectionStatus = updated);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Server status: ${updated.statusLabel}'),
+                  backgroundColor: const Color(0xFF383838),
+                ),
+              );
+            },
+            child: const Text('Reconnect', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadConversations() async {
@@ -518,7 +624,7 @@ class _InboxScreenState extends State<InboxScreen> {
                   : RefreshIndicator(
                       color: Colors.white,
                       backgroundColor: const Color(0xFF383838),
-                      onRefresh: _loadConversations,
+                      onRefresh: _refreshInboxAndConnection,
                       child: _searchQuery.isNotEmpty &&
                               _filteredConversations.isEmpty &&
                               _remoteSearchResults.isEmpty
@@ -774,43 +880,95 @@ class _InboxScreenState extends State<InboxScreen> {
                     letterSpacing: 0.8,
                   ),
                 ),
+                if (_connectionStatus.mode != ServerConnectionMode.testing) ...[
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _showConnectionDetailsDialog,
+                    child: Container(
+                      key: const ValueKey('server_connection_pill'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF222222),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _connectionStatus.isFullyConnected
+                                  ? const Color(0xFF00E676)
+                                  : (_connectionStatus.rtdbConnected
+                                        ? Colors.amberAccent
+                                        : Colors.redAccent),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            _connectionStatus.statusLabel,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
 
             /// Current User Pill with Avatar & Tap for Profile
-            GestureDetector(
-              onTap: widget.onOpenProfile,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF222222),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 11,
-                      backgroundColor: Colors.white,
-                      child: Text(
-                        avatarChar,
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: GestureDetector(
+                  onTap: widget.onOpenProfile,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF222222),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircleAvatar(
+                          radius: 11,
+                          backgroundColor: Colors.white,
+                          child: Text(
+                            avatarChar,
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            currentUsername,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      currentUsername,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
