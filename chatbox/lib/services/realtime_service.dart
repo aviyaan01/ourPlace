@@ -1,16 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
 import 'package:chatbox/models/ephemeral_relay_envelope.dart';
 import 'package:chatbox/models/user_presence.dart';
 import 'package:chatbox/services/chat_service.dart';
 import 'package:chatbox/services/secure_storage_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_database/firebase_database.dart';
-import 'package:flutter/foundation.dart';
 
 /// Abstract service contract for real-time typing indicators and presence (Phase 13).
 ///
@@ -71,11 +66,11 @@ abstract class RealtimeService {
   void dispose();
 }
 
-/// Primary implementation of [RealtimeService] coordinating with [ChatService] and Firebase RTDB
+/// Primary implementation of [RealtimeService]: typing and presence travel only
+/// as sealed relay signals between the two phones in a conversation.
 class DefaultRealtimeService implements RealtimeService {
   final ChatService _chatService;
   final SecureStorageService _storage;
-  final UserDirectoryService _directory;
 
   /// Inactivity timer that resets on keystrokes and auto-cancels typing after 3 seconds
   Timer? _inactivityTimer;
@@ -83,11 +78,9 @@ class DefaultRealtimeService implements RealtimeService {
   /// Debounce timestamp to throttle typing packets (max 1 packet per 2 seconds)
   DateTime? _lastTypingSentAt;
 
-  /// Fallback heartbeat periodic timer for offline/test environments
+  /// While the chat is open and presence sharing is on, re-announce "online"
+  /// every 20s (each signal expires after 2 minutes on the server).
   Timer? _heartbeatTimer;
-
-  /// StreamSubscription to .info/connected
-  StreamSubscription<dynamic>? _connectedSubscription;
 
   /// Active partner context
   String? _activeCurrentUserId;
@@ -114,53 +107,10 @@ class DefaultRealtimeService implements RealtimeService {
     SecureStorageService? storage,
     UserDirectoryService? directory,
   })  : _chatService = chatService ?? ChatService(),
-        _storage = storage ?? DefaultSecureStorageService(),
-        _directory = directory ?? DefaultUserDirectoryService() {
-    _initConnectionPresenceListener();
-  }
-
-  void _initConnectionPresenceListener() {
-    try {
-      if (Firebase.apps.isNotEmpty) {
-        final rtdb = FirebaseDatabase.instanceFor(
-          app: Firebase.app(),
-          databaseURL: AppConstants.firebaseDatabaseUrl,
-        );
-        _connectedSubscription = rtdb.ref('.info/connected').onValue.listen((event) async {
-          final connected = event.snapshot.value == true;
-          final uid = FirebaseAuth.instance.currentUser?.uid;
-          if (uid != null && uid.isNotEmpty) {
-            if (AppConstants.enableDebugLogs) {
-              debugPrint('PRESENCE: connected=$connected, uid=$uid');
-            }
-            if (connected) {
-              final sharingEnabled = await isPresenceSharingEnabled();
-              if (sharingEnabled) {
-                await rtdb.ref('presence').child(uid).set({
-                  'online': true,
-                  'lastSeen': ServerValue.timestamp,
-                });
-                await rtdb.ref('presence').child(uid).onDisconnect().set({
-                  'online': false,
-                  'lastSeen': ServerValue.timestamp,
-                });
-              }
-            }
-          }
-        });
-      }
-    } catch (e) {
-      debugPrint('DefaultRealtimeService: _initConnectionPresenceListener notice: $e');
-    }
-  }
+        _storage = storage ?? DefaultSecureStorageService();
 
   String _partnerKey(String currentUserId, String partnerId) =>
       '${HashUtils.normalizeUsername(currentUserId)}:${HashUtils.normalizeUsername(partnerId)}';
-
-  String _chatId(String u1, String u2) {
-    final list = [HashUtils.rawUsername(u1), HashUtils.rawUsername(u2)]..sort();
-    return '${list[0]}_${list[1]}';
-  }
 
   StreamController<bool> _getTypingController(
       String currentUserId, String partnerId) {
@@ -209,7 +159,7 @@ class DefaultRealtimeService implements RealtimeService {
     // Cancel existing subscription for this partner key if any
     _typingSubscriptions[key]?.cancel();
 
-    // 1. Wire ephemeral relay listener (guarantees hermetic test suite passing)
+    // Typing arrives as a sealed signal through the relay, never via a database path.
     final relaySub = _chatService
         .watchPendingRelayEnvelopes(normUserId)
         .listen((envelopes) {
@@ -225,30 +175,6 @@ class DefaultRealtimeService implements RealtimeService {
         }
       }
     });
-
-    // 2. Wire scoped active-chat RTDB listener (/typing/{chatId}/{partnerUid})
-    if (Firebase.apps.isNotEmpty) {
-      final chatId = _chatId(normUserId, normPartnerId);
-      final rtdb = FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL: AppConstants.firebaseDatabaseUrl,
-      );
-      _directory.lookupUidByUsername(normPartnerId).then((partnerUid) {
-        final targetUid = partnerUid ?? HashUtils.rawUsername(normPartnerId);
-        final rtdbSub = rtdb.ref('typing').child(chatId).child(targetUid).onValue.listen((event) {
-          final isTyping = event.snapshot.value == true;
-          _cachedPartnerTyping[normPartnerId] = isTyping;
-          if (!controller.isClosed) {
-            controller.add(isTyping);
-          }
-        });
-        controller.onCancel = () {
-          relaySub.cancel();
-          rtdbSub.cancel();
-          _typingSubscriptions.remove(key);
-        };
-      }).catchError((_) {});
-    }
 
     _typingSubscriptions[key] = relaySub;
     return controller.stream;
@@ -269,10 +195,6 @@ class DefaultRealtimeService implements RealtimeService {
     _activeCurrentUserId = currentUserId;
     _activePartnerId = partnerId;
 
-    final normUserId = HashUtils.normalizeUsername(currentUserId);
-    final normPartnerId = HashUtils.normalizeUsername(partnerId);
-    final chatId = _chatId(normUserId, normPartnerId);
-
     if (isTyping) {
       final now = DateTime.now();
       final lastSent = _lastTypingSentAt;
@@ -282,21 +204,7 @@ class DefaultRealtimeService implements RealtimeService {
       if (shouldSend) {
         _lastTypingSentAt = now;
 
-        // Write to scoped RTDB node: /typing/{chatId}/{uid} = true
-        if (Firebase.apps.isNotEmpty) {
-          try {
-            final rtdb = FirebaseDatabase.instanceFor(
-              app: Firebase.app(),
-              databaseURL: AppConstants.firebaseDatabaseUrl,
-            );
-            final uid = FirebaseAuth.instance.currentUser?.uid ?? HashUtils.rawUsername(normUserId);
-            final node = rtdb.ref('typing').child(chatId).child(uid);
-            await node.set(true);
-            await node.onDisconnect().remove();
-          } catch (_) {}
-        }
-
-        // Ephemeral envelope for hermetic test support
+        // Sealed typing signal to the partner only
         final envelope = EphemeralRelayEnvelope.typing(
           senderId: currentUserId,
           recipientId: partnerId,
@@ -320,18 +228,6 @@ class DefaultRealtimeService implements RealtimeService {
       _inactivityTimer = null;
       _lastTypingSentAt = null;
 
-      // Clear from scoped RTDB node: /typing/{chatId}/{uid}
-      if (Firebase.apps.isNotEmpty) {
-        try {
-          final rtdb = FirebaseDatabase.instanceFor(
-            app: Firebase.app(),
-            databaseURL: AppConstants.firebaseDatabaseUrl,
-          );
-          final uid = FirebaseAuth.instance.currentUser?.uid ?? HashUtils.rawUsername(normUserId);
-          await rtdb.ref('typing').child(chatId).child(uid).remove();
-        } catch (_) {}
-      }
-
       final envelope = EphemeralRelayEnvelope.typing(
         senderId: currentUserId,
         recipientId: partnerId,
@@ -353,7 +249,7 @@ class DefaultRealtimeService implements RealtimeService {
 
     _presenceSubscriptions[key]?.cancel();
 
-    // 1. Wire ephemeral relay listener (hermetic test suite support)
+    // Presence arrives as a sealed signal from the partner, never via a database path.
     final relaySub = _chatService
         .watchPendingRelayEnvelopes(normUserId)
         .listen((envelopes) {
@@ -384,42 +280,6 @@ class DefaultRealtimeService implements RealtimeService {
         }
       }
     });
-
-    // 2. Wire scalable RTDB presence listener (/presence/{partnerUid})
-    if (Firebase.apps.isNotEmpty) {
-      final rtdb = FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL: AppConstants.firebaseDatabaseUrl,
-      );
-      _directory.lookupUidByUsername(normPartnerId).then((partnerUid) {
-        if (partnerUid != null && partnerUid.isNotEmpty) {
-          final rtdbSub = rtdb.ref('presence').child(partnerUid).onValue.listen((event) {
-            if (event.snapshot.value is Map) {
-              final map = Map<String, dynamic>.from(event.snapshot.value as Map);
-              final isOnline = map['online'] == true;
-              final rawLastSeen = map['lastSeen'];
-              final lastSeen = rawLastSeen is int
-                  ? DateTime.fromMillisecondsSinceEpoch(rawLastSeen, isUtc: true)
-                  : DateTime.tryParse(rawLastSeen?.toString() ?? '');
-              final presence = UserPresence(
-                userId: normPartnerId,
-                isOnline: isOnline,
-                lastSeen: lastSeen,
-              );
-              _cachedPartnerPresence[normPartnerId] = presence;
-              if (!controller.isClosed) {
-                controller.add(presence);
-              }
-            }
-          });
-          controller.onCancel = () {
-            relaySub.cancel();
-            rtdbSub.cancel();
-            _presenceSubscriptions.remove(key);
-          };
-        }
-      }).catchError((_) {});
-    }
 
     _presenceSubscriptions[key] = relaySub;
     return controller.stream;
@@ -452,30 +312,7 @@ class DefaultRealtimeService implements RealtimeService {
     final effectiveIsOnline = enabled ? isOnline : false;
     final now = DateTime.now().toUtc();
 
-    // Scalable RTDB presence update without periodic heartbeats
-    if (Firebase.apps.isNotEmpty) {
-      try {
-        final uid = FirebaseAuth.instance.currentUser?.uid;
-        if (uid != null && uid.isNotEmpty) {
-          final rtdb = FirebaseDatabase.instanceFor(
-            app: Firebase.app(),
-            databaseURL: AppConstants.firebaseDatabaseUrl,
-          );
-          await rtdb.ref('presence').child(uid).set({
-            'online': effectiveIsOnline,
-            'lastSeen': ServerValue.timestamp,
-          });
-          if (effectiveIsOnline) {
-            await rtdb.ref('presence').child(uid).onDisconnect().set({
-              'online': false,
-              'lastSeen': ServerValue.timestamp,
-            });
-          }
-        }
-      } catch (_) {}
-    }
-
-    // Ephemeral envelope for test compatibility
+    // Sealed presence signal to the open chat's partner only
     final envelope = EphemeralRelayEnvelope.presence(
       senderId: currentUserId,
       recipientId: partnerId,
@@ -484,7 +321,7 @@ class DefaultRealtimeService implements RealtimeService {
     );
     await _chatService.sendEphemeralEnvelope(envelope);
 
-    if (effectiveIsOnline && Firebase.apps.isEmpty) {
+    if (effectiveIsOnline) {
       _startHeartbeat();
     } else {
       _stopHeartbeat();
@@ -590,7 +427,6 @@ class DefaultRealtimeService implements RealtimeService {
 
   @override
   void dispose() {
-    _connectedSubscription?.cancel();
     _inactivityTimer?.cancel();
     _stopHeartbeat();
     for (final sub in _typingSubscriptions.values) {

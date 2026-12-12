@@ -66,9 +66,9 @@ class _DiscoverUsersScreenState extends State<DiscoverUsersScreen> {
     });
     try {
       final query = _query;
-      final results = query.isEmpty
-          ? await _directory.browseUsers()
-          : (query.length < 3 ? <DirectoryProfile>[] : await _directory.searchUsers(query));
+      // Exact username lookup only: the directory cannot be listed.
+      final match = query.length < 3 ? null : await _directory.lookupProfile(query);
+      final results = <DirectoryProfile>[?match];
       if (!mounted || requestId != _requestId) return;
       final self = HashUtils.rawUsername(widget.currentUsername);
       final seen = <String>{};
@@ -124,7 +124,7 @@ class _DiscoverUsersScreenState extends State<DiscoverUsersScreen> {
               autofocus: false,
               style: const TextStyle(color: Colors.white),
               decoration: InputDecoration(
-                hintText: 'Search by username',
+                hintText: 'Exact @username',
                 hintStyle: const TextStyle(color: Colors.white38),
                 prefixIcon: const Icon(Icons.search, color: Colors.white38),
                 filled: true,
@@ -160,7 +160,7 @@ class _DiscoverUsersScreenState extends State<DiscoverUsersScreen> {
       return _centered(
         Icons.person_search,
         _query.isEmpty
-            ? 'No other people have joined yet.'
+            ? "Type someone's exact @username to find them."
             : 'No one found with the username "@$_query".',
       );
     }

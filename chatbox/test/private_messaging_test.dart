@@ -3,6 +3,8 @@
 // secure storage), talking through one shared relay that stands in for the
 // server. Exercises the real registration, encryption, relay, sync and inbox
 // code paths; nothing here is seeded demo data.
+import 'dart:convert';
+
 import 'package:chatbox/core/utils/id_utils.dart';
 import 'package:chatbox/database/app_database.dart';
 import 'package:chatbox/database/local_database.dart';
@@ -14,7 +16,8 @@ import 'package:chatbox/repositories/conversation_repository.dart';
 import 'package:chatbox/services/auth_service.dart';
 import 'package:chatbox/services/chat_service.dart';
 import 'package:chatbox/services/encryption_service.dart';
-import 'package:chatbox/services/relay_service.dart';
+import 'package:chatbox/services/inbox_store.dart';
+import 'package:chatbox/services/sealed_inbox_relay_service.dart';
 import 'package:chatbox/services/secure_storage_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
 import 'package:drift/native.dart';
@@ -50,18 +53,28 @@ class _Phone {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late InMemoryFirebaseRelayService server;
-  late ChatService transport;
+  late InMemoryInboxStore server;
   late InMemoryUserDirectoryService directory;
   late _Phone a;
   late _Phone b;
   late _Phone c;
 
+  /// Each phone talks to the shared server through its own sealed relay,
+  /// which seals with and opens using that phone's identity key.
+  SealedInboxRelayService relayFor(_Phone phone) => SealedInboxRelayService(
+        store: server,
+        encryption: phone.keys,
+        directory: directory,
+      );
+
   LocalChatRepository chatFor(_Phone phone) => LocalChatRepository(
         database: phone.activate(),
-        chatService: transport,
+        chatService: ChatService(relayService: relayFor(phone)),
         encryptionService: phone.keys,
       );
+
+  Future<String> uidOf(_Phone phone) async =>
+      (await directory.lookupProfile(phone.username))!.accountId;
 
   Future<List<Conversation>> inboxOf(_Phone phone) {
     final local = phone.activate();
@@ -70,8 +83,7 @@ void main() {
   }
 
   setUp(() async {
-    server = InMemoryFirebaseRelayService.isolated();
-    transport = ChatService(relayService: server);
+    server = InMemoryInboxStore();
     directory = InMemoryUserDirectoryService();
     DefaultUserDirectoryService().setDelegate(directory);
 
@@ -109,7 +121,7 @@ void main() {
 
     // 1. A starts a conversation with B (found via the directory).
     a.activate();
-    final bProfile = (await directory.searchUsers('userb')).single;
+    final bProfile = (await directory.lookupProfile('@userb'))!;
     final conv = await LocalConversationRepository().startOrGetConversation(
       partner: User(id: bProfile.accountId, username: bProfile.username, displayName: 'Userb'),
       currentUserId: a.username,
@@ -129,11 +141,12 @@ void main() {
     );
     await a.chat.sendMessage(hello);
 
-    // The server only ever holds ciphertext.
-    final onServer = await server.fetchPendingMessages(b.username);
-    final wire = onServer.firstWhere((e) => e.id == hello.id);
-    expect(wire.ciphertextPayload, isNot(contains('Hi B, this is A')));
-    expect(wire.senderId, a.username);
+    // The server only holds sealed blobs: no text, no sender identity.
+    final onServer = jsonEncode(server.rawRecords(await uidOf(b)));
+    expect(server.rawRecords(await uidOf(b)), isNotEmpty);
+    expect(onServer, isNot(contains('Hi B, this is A')));
+    expect(onServer, isNot(contains('usera')));
+    expect(onServer, isNot(contains(await uidOf(a))));
 
     // 2 + 4. B's relay listener delivers it; B's inbox now shows A.
     b.activate();
@@ -176,11 +189,11 @@ void main() {
     // Chat messages were purged from the relay after delivery (ACK). Only
     // receipts not yet picked up by the other side may remain.
     expect(
-      (await server.fetchPendingMessages(b.username)).where((e) => !e.isSignalEnvelope),
+      (await relayFor(b).fetchPendingMessages(b.username)).where((e) => !e.isSignalEnvelope),
       isEmpty,
     );
     expect(
-      (await server.fetchPendingMessages(a.username)).where((e) => !e.isSignalEnvelope),
+      (await relayFor(a).fetchPendingMessages(a.username)).where((e) => !e.isSignalEnvelope),
       isEmpty,
     );
 

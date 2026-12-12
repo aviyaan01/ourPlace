@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:chatbox/core/errors/app_exception.dart';
 import 'package:chatbox/core/utils/crypto_key_utils.dart';
+import 'package:chatbox/core/utils/sealed_box.dart';
 import 'package:chatbox/models/encrypted_payload.dart';
 import 'package:chatbox/services/secure_storage_service.dart';
 import 'package:cryptography/cryptography.dart';
@@ -25,6 +26,14 @@ abstract class EncryptionService {
 
   /// Whether cryptographic keys have been generated and configured for the active session
   Future<bool> hasKeysConfigured();
+
+  /// Seal [plaintext] for the holder of [recipientPublicKey] so the relay
+  /// cannot see who sent it (see [SealedBox]).
+  Future<String> seal(String plaintext, String recipientPublicKey);
+
+  /// Open a blob produced by [seal] with this device's identity key.
+  /// Throws [SecurityException] with code `DECRYPT_FAILED` on any failure.
+  Future<OpenedSeal> open(String sealed);
 
   /// Permanently destroy the stored identity keys for the current user.
   /// Only for account deletion: messages encrypted to the old key become unreadable.
@@ -271,6 +280,40 @@ class StandardE2EEEncryptionService implements EncryptionService {
     _cachedPublicKeyBase64 = null;
     _activeUserId = null;
   }
+
+  Future<SimpleKeyPair> _requireKeyPair() async {
+    if (_cachedKeyPair == null && _activeUserId != null) {
+      await initializeUserKeys(_activeUserId!);
+    }
+    final pair = _cachedKeyPair;
+    if (pair == null) {
+      throw const SecurityException(
+        'Identity keys are not loaded for this session',
+        code: 'KEYS_NOT_LOADED',
+      );
+    }
+    return pair;
+  }
+
+  @override
+  Future<String> seal(String plaintext, String recipientPublicKey) async {
+    if (recipientPublicKey.isEmpty) {
+      throw const SecurityException(
+        'Recipient public identity key is missing',
+        code: 'MISSING_RECIPIENT_KEY',
+      );
+    }
+    return SealedBox.seal(
+      plaintext: plaintext,
+      senderIdentity: await _requireKeyPair(),
+      recipientPublicKey: recipientPublicKey,
+    );
+  }
+
+  @override
+  Future<OpenedSeal> open(String sealed) async {
+    return SealedBox.open(sealed: sealed, recipientIdentity: await _requireKeyPair());
+  }
 }
 
 /// Fallback / mock implementation of [EncryptionService] for testing environments
@@ -312,4 +355,18 @@ class NoOpEncryptionService implements EncryptionService {
 
   @override
   Future<void> unloadKeys() async {}
+
+  @override
+  Future<String> seal(String plaintext, String recipientPublicKey) async =>
+      jsonEncode({'noop': plaintext});
+
+  @override
+  Future<OpenedSeal> open(String sealed) async {
+    try {
+      final map = jsonDecode(sealed) as Map<String, dynamic>;
+      return (senderPublicKey: '', plaintext: map['noop'] as String);
+    } catch (_) {
+      throw const SecurityException('Could not open sealed envelope', code: 'DECRYPT_FAILED');
+    }
+  }
 }

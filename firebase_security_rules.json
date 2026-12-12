@@ -1,86 +1,33 @@
 {
   "rules": {
     "usernames": {
-      ".read": "auth != null",
-      ".indexOn": [".value"],
       "$username": {
+        ".read": "auth != null",
         ".write": "auth != null && !data.exists() && newData.val() == auth.uid && auth.token.email == $username + '@nest.invalid'",
         ".validate": "newData.isString() && newData.val() == auth.uid && $username.length >= 3 && $username.length <= 20"
       }
     },
-    "users": {
-      "$uid": {
-        "profile": {
-          ".read": "auth != null",
-          ".write": "auth != null && auth.uid == $uid",
-          ".validate": "newData.hasChildren(['username', 'publicIdentityKey', 'createdAt']) && newData.child('username').isString() && newData.child('publicIdentityKey').isString()"
-        },
-        "private": {
-          ".read": "auth != null && auth.uid == $uid",
-          ".write": "auth != null && auth.uid == $uid",
-          "fcm": {
-            ".validate": "newData.isString() && newData.val().length <= 4096"
-          }
-        }
+    "directory": {
+      "$username": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || data.child('accountId').val() == auth.uid) && (!newData.exists() || (newData.child('accountId').val() == auth.uid && root.child('usernames').child($username.replace('@', '')).val() == auth.uid))",
+        ".validate": "newData.hasChildren(['accountId', 'username', 'publicIdentityKey']) && newData.child('username').val() == $username && newData.child('accountId').val() == auth.uid",
+        "accountId": { ".validate": "newData.isString()" },
+        "username": { ".validate": "newData.isString()" },
+        "publicIdentityKey": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "$other": { ".validate": false }
       }
     },
     "inbox": {
-      ".read": false,
-      "$uid": {
-        ".read": false,
-        "$pushId": {
-          ".read": "auth != null && auth.uid == $uid",
-          ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('senderUid').val() == auth.uid && root.child('usernames').child(newData.child('senderUsername').val().replace('@', '')).val() == auth.uid && newData.child('ciphertext').val().length <= 65536 && newData.child('expiresAt').val() > now && newData.child('expiresAt').val() <= (now + 172800000)) || (!newData.exists() && data.exists() && auth.uid == $uid))",
-          ".validate": "newData.hasChildren(['id', 'senderUid', 'senderUsername', 'ciphertext', 'type', 'timestamp', 'expiresAt']) && newData.child('id').isString() && newData.child('senderUid').isString() && newData.child('senderUsername').isString() && newData.child('ciphertext').isString() && newData.child('type').isString()",
-          "id": { ".validate": "newData.isString() && newData.val().length <= 256" },
-          "senderUid": { ".validate": "newData.isString()" },
-          "senderUsername": { ".validate": "newData.isString() && newData.val().length <= 32" },
-          "recipient_id": { ".validate": "newData.isString() && newData.val().length <= 32" },
-          "ciphertext": { ".validate": "newData.isString()" },
-          "type": { ".validate": "newData.isString() && newData.val().length <= 32" },
-          "timestamp": { ".validate": "newData.isNumber()" },
-          "expiresAt": { ".validate": "newData.isNumber()" },
-          "$other": { ".validate": false }
-        }
-      }
-    },
-    "recovery": {
       "$uid": {
         ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null && auth.uid == $uid",
-        ".validate": "newData.hasChildren(['hash', 'salt']) && newData.child('hash').isString() && newData.child('hash').val().length == 64 && newData.child('salt').isString() && newData.child('salt').val().length >= 16 && newData.child('salt').val().length <= 64"
-      }
-    },
-    "presence": {
-      ".read": "auth != null",
-      "$uid": {
-        ".write": "auth != null && auth.uid == $uid",
-        ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean()"
-      }
-    },
-    "typing": {
-      "$chatId": {
-        ".read": "auth != null",
-        "$uid": {
-          ".write": "auth != null && auth.uid == $uid",
-          ".validate": "newData.isBoolean()"
+        "$pushId": {
+          ".write": "auth != null && ((!data.exists() && newData.exists()) || (!newData.exists() && data.exists() && auth.uid == $uid))",
+          ".validate": "newData.hasChildren(['c', 'x']) && newData.child('c').isString() && newData.child('c').val().length <= 524288 && newData.child('x').isNumber() && newData.child('x').val() > now && newData.child('x').val() <= now + 172800000",
+          "c": { ".validate": "newData.isString()" },
+          "x": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
         }
-      }
-    },
-    "relays": {
-      "$recipientId": {
-        ".read": "auth != null && (auth.uid == $recipientId || root.child('directory').child($recipientId).child('accountId').val() == auth.uid)",
-        "$messageId": {
-          ".write": "auth != null && ((!data.exists() && newData.exists() && root.child('directory').child(newData.child('sender_id').val()).child('accountId').val() == auth.uid) || (!newData.exists() && (auth.uid == $recipientId || root.child('directory').child($recipientId).child('accountId').val() == auth.uid)))",
-          ".validate": "newData.hasChildren(['id', 'sender_id', 'recipient_id', 'ciphertext', 'timestamp', 'expires_at']) && newData.child('recipient_id').val() == $recipientId && newData.child('senderUid').val() == auth.uid && newData.child('ciphertext').isString() && newData.child('ciphertext').val().length <= 262144"
-        }
-      }
-    },
-    "directory": {
-      ".read": "auth != null",
-      "$username": {
-        ".write": "auth != null && (!data.exists() || data.child('accountId').val() == auth.uid) && (!newData.exists() || (newData.child('accountId').val() == auth.uid && root.child('usernames').child($username.replace('@', '')).val() == auth.uid))",
-        ".validate": "newData.hasChildren(['accountId', 'username', 'publicIdentityKey', 'lastSeen']) && newData.child('username').val() == $username && newData.child('accountId').val() == auth.uid"
       }
     }
   }

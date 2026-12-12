@@ -20,9 +20,6 @@ import 'package:chatbox/services/media_relay_service.dart';
 import 'package:chatbox/services/media_storage_service.dart';
 import 'package:chatbox/services/notification_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_database/firebase_database.dart';
 
 /// Abstract service contract for message synchronization and offline queueing (Phase 12)
 abstract class SyncService {
@@ -120,7 +117,6 @@ class DefaultSyncService implements SyncService {
   MediaStorageService? get mediaStorageService => _mediaStorageService;
 
   StreamSubscription<List<EphemeralRelayEnvelope>>? _relaySubscription;
-  StreamSubscription<dynamic>? _inboxChildSubscription;
   String? _listeningUserId;
 
   @override
@@ -131,59 +127,22 @@ class DefaultSyncService implements SyncService {
     }
     stopRelayListener();
     _listeningUserId = normUserId;
-    debugPrint('RELAY: listening on /relays/$normUserId');
+    debugPrint('RELAY: listening for $normUserId');
 
-    // 1. Listen to /relays for backwards compatibility and test suites
     _relaySubscription = _chatService
         .watchPendingRelayEnvelopes(normUserId)
         .listen((envelopes) async {
-      debugPrint('RELAY: received ${envelopes.length} envelopes on /relays/$normUserId');
+      debugPrint('RELAY: received ${envelopes.length} envelopes for $normUserId');
       if (envelopes.isNotEmpty) {
         await processInboundEnvelopes(currentUserId: normUserId);
       }
     });
-
-    // 2. High-concurrency onChildAdded listener on /inbox/{myUid}
-    _startInboxChildListener(normUserId);
-  }
-
-  void _startInboxChildListener(String normUserId) async {
-    _inboxChildSubscription?.cancel();
-    _inboxChildSubscription = null;
-
-    try {
-      if (Firebase.apps.isNotEmpty) {
-        String? uid = await DefaultUserDirectoryService().lookupUidByUsername(normUserId);
-        uid ??= FirebaseAuth.instance.currentUser?.uid;
-        if (uid != null && uid.isNotEmpty) {
-          final rtdb = FirebaseDatabase.instanceFor(
-            app: Firebase.app(),
-            databaseURL: AppConstants.firebaseDatabaseUrl,
-          );
-          _inboxChildSubscription = rtdb.ref('inbox').child(uid).onChildAdded.listen((event) async {
-            if (event.snapshot.value is Map) {
-              final map = Map<String, dynamic>.from(event.snapshot.value as Map);
-              map['_pushId'] = event.snapshot.key;
-              map['recipient_id'] ??= normUserId;
-              // Only senderUsername is verified by the RTDB rules.
-              map['sender_id'] = map['senderUsername'];
-              final envelope = EphemeralRelayEnvelope.fromJson(map);
-              await _processSingleEnvelope(envelope, currentUserId: normUserId, rtdbRef: event.snapshot.ref);
-            }
-          });
-        }
-      }
-    } catch (e) {
-      debugPrint('DefaultSyncService: _startInboxChildListener notice: $e');
-    }
   }
 
   @override
   void stopRelayListener() {
     _relaySubscription?.cancel();
     _relaySubscription = null;
-    _inboxChildSubscription?.cancel();
-    _inboxChildSubscription = null;
     _listeningUserId = null;
   }
 
@@ -289,18 +248,16 @@ class DefaultSyncService implements SyncService {
     }
   }
 
-  /// Process an individual incoming envelope cleanly, whether arriving via batch or onChildAdded
+  /// Process one incoming envelope (guarded against concurrent double processing)
   Future<ChatMessage?> _processSingleEnvelope(
     EphemeralRelayEnvelope envelope, {
     required String currentUserId,
-    DatabaseReference? rtdbRef,
   }) async {
     if (!_inFlightEnvelopes.add(envelope.id)) return null;
     try {
       return await _processSingleEnvelopeUnguarded(
         envelope,
         currentUserId: currentUserId,
-        rtdbRef: rtdbRef,
       );
     } finally {
       _inFlightEnvelopes.remove(envelope.id);
@@ -310,14 +267,8 @@ class DefaultSyncService implements SyncService {
   Future<ChatMessage?> _processSingleEnvelopeUnguarded(
     EphemeralRelayEnvelope envelope, {
     required String currentUserId,
-    DatabaseReference? rtdbRef,
   }) async {
     Future<void> ackEnvelope() async {
-      if (rtdbRef != null) {
-        try {
-          await rtdbRef.remove();
-        } catch (_) {}
-      }
       await _chatService.acknowledgeAndPurge(
         envelope.id,
         recipientId: currentUserId,

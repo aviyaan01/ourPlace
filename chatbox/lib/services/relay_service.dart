@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'package:chatbox/core/config/app_environment.dart';
 import 'package:chatbox/models/ephemeral_relay_envelope.dart';
-import 'package:chatbox/services/firebase_relay_service.dart';
+import 'package:chatbox/services/encryption_service.dart';
+import 'package:chatbox/services/inbox_store.dart';
+import 'package:chatbox/services/sealed_inbox_relay_service.dart';
+import 'package:chatbox/services/user_directory_service.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 /// Abstract service contract for the temporary Firebase communication relay (Phase 11).
 ///
@@ -174,66 +178,20 @@ class InMemoryFirebaseRelayService implements RelayService {
   }
 }
 
-/// Concrete configuration and service contract targeting live Cloud Firestore ephemeral collections.
-///
-/// Follows collection layout: `/ephemeral_relays/{recipientId}/messages/{messageId}`
-class FirestoreRelayService implements RelayService {
-  final String collectionPath;
-  final RelayService _fallbackRelay;
-
-  FirestoreRelayService({
-    this.collectionPath = 'ephemeral_relays',
-    RelayService? fallbackRelay,
-  }) : _fallbackRelay = fallbackRelay ??
-            (AppEnvironment.isProduction
-                ? FirebaseRelayService()
-                : InMemoryFirebaseRelayService());
-
-  @override
-  Future<void> enqueueMessage(EphemeralRelayEnvelope envelope) async {
-    // Delegates to the configured backend queue
-    await _fallbackRelay.enqueueMessage(envelope);
-  }
-
-  @override
-  Future<List<EphemeralRelayEnvelope>> fetchPendingMessages(
-      String recipientId) {
-    return _fallbackRelay.fetchPendingMessages(recipientId);
-  }
-
-  @override
-  Stream<List<EphemeralRelayEnvelope>> watchPendingMessages(
-      String recipientId) {
-    return _fallbackRelay.watchPendingMessages(recipientId);
-  }
-
-  @override
-  Future<bool> acknowledgeAndPurge(String messageId,
-      {required String recipientId, String? pushId}) {
-    return _fallbackRelay.acknowledgeAndPurge(messageId,
-        recipientId: recipientId, pushId: pushId);
-  }
-
-  @override
-  Future<int> getPendingQueueCount(String recipientId) {
-    return _fallbackRelay.getPendingQueueCount(recipientId);
-  }
-
-  @override
-  Future<int> purgeExpiredMessages() {
-    return _fallbackRelay.purgeExpiredMessages();
-  }
-}
-
-/// Default RelayService that chooses FirebaseRelayService in production (or when Firebase is available)
-/// and InMemoryFirebaseRelayService in hermetic unit test environments.
+/// Default RelayService: the sealed per-uid inbox on Firebase in production,
+/// [InMemoryFirebaseRelayService] in hermetic unit test environments.
 class DefaultRelayService implements RelayService {
   final RelayService _delegate;
 
   DefaultRelayService({RelayService? delegate})
       : _delegate = delegate ??
             (AppEnvironment.isProduction
-                ? FirebaseRelayService()
+                ? SealedInboxRelayService(
+                    store: FirebaseInboxStore(),
+                    encryption: StandardE2EEEncryptionService.instance,
+                    directory: DefaultUserDirectoryService(),
+                    resolveOwnUid: (_) async => FirebaseAuth.instance.currentUser?.uid,
+                  )
                 : InMemoryFirebaseRelayService.instance);
 
   @override

@@ -679,7 +679,7 @@ void main() {
       expect(find.text('📷 Photo'), findsOneWidget);
     });
 
-    testWidgets('Find people lists real registered users, excludes yourself, and opens a profile',
+    testWidgets('Find people looks up an exact username only, never yourself, and opens a profile',
         (WidgetTester tester) async {
       final directory = InMemoryUserDirectoryService();
       for (final handle in ['me', 'alice', 'bob']) {
@@ -687,7 +687,6 @@ void main() {
           accountId: 'acc_$handle',
           username: '@$handle',
           publicIdentityKey: 'key_$handle',
-          lastSeen: DateTime.now(),
         ));
       }
 
@@ -718,23 +717,30 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
 
-      // Real directory users are listed; the signed-in user is not
-      expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
-      expect(find.byKey(const ValueKey('discover_user_bob')), findsOneWidget);
-      expect(find.byKey(const ValueKey('discover_user_me')), findsNothing);
-
-      // A lone '@' or short query does not hit the network or crash
-      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), '@');
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
+      // Nobody is listed up front: the directory cannot be browsed.
+      expect(find.byKey(const ValueKey('discover_user_alice')), findsNothing);
+      expect(find.byKey(const ValueKey('discover_user_bob')), findsNothing);
+      expect(find.text("Type someone's exact @username to find them."), findsOneWidget);
 
       await tester.enterText(find.byKey(const ValueKey('discover_search_field')), 'al');
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(find.text('Type at least 3 characters to search.'), findsOneWidget);
 
+      // A partial name finds nobody
       await tester.enterText(find.byKey(const ValueKey('discover_search_field')), 'ali');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('discover_user_alice')), findsNothing);
+
+      // Yourself is never offered
+      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), '@me');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('discover_user_me')), findsNothing);
+
+      // The exact username finds exactly that person
+      await tester.enterText(find.byKey(const ValueKey('discover_search_field')), '@alice');
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('discover_user_alice')), findsOneWidget);
@@ -759,7 +765,6 @@ void main() {
                 accountId: 'acc_me',
                 username: '@me',
                 publicIdentityKey: 'key_me',
-                lastSeen: DateTime.now(),
               ),
               currentUsername: '@me',
             ),
@@ -2811,6 +2816,19 @@ void main() {
       expect(bobPresenceEvents.last.isOnline, isFalse);
 
       await sub.cancel();
+    });
+
+    test('presence goes only to the open conversation partner', () async {
+      await aliceRealtime.updatePresence(
+        currentUserId: '@alice',
+        partnerId: '@bob',
+        isOnline: true,
+      );
+      final toBob = await relay.fetchPendingMessages('@bob');
+      final toCharlie = await relay.fetchPendingMessages('@charlie');
+      expect(toBob.where((e) => e.isPresenceSignal && e.senderId == '@alice'), isNotEmpty);
+      expect(toCharlie.where((e) => e.isPresenceSignal), isEmpty);
+      aliceRealtime.pause();
     });
 
     test('Stealth mode masks presence when disabled', () async {
