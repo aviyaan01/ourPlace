@@ -56,13 +56,12 @@ void main() {
       expect(HashUtils.normalizeUsername('@bob'), equals('@bob'));
     });
 
-    test('Phase B: User Directory Prefix Search requires >= 3 chars and matches prefixes', () async {
+    test('Phase B: User Directory lookup is exact-username only', () async {
       await directory.publishProfile(
         DirectoryProfile(
           accountId: 'uid_alexander',
           username: '@alexander',
           publicIdentityKey: 'key_alexander',
-          lastSeen: DateTime.now(),
         ),
       );
       await directory.publishProfile(
@@ -70,7 +69,6 @@ void main() {
           accountId: 'uid_alex',
           username: '@alex',
           publicIdentityKey: 'key_alex',
-          lastSeen: DateTime.now(),
         ),
       );
       await directory.publishProfile(
@@ -78,23 +76,15 @@ void main() {
           accountId: 'uid_bob',
           username: '@bob',
           publicIdentityKey: 'key_bob',
-          lastSeen: DateTime.now(),
         ),
       );
 
-      // Short queries (< 3 chars) return empty to protect network
-      final shortResults = await directory.searchUsers('al');
-      expect(shortResults, isEmpty);
-
-      // Prefix query 'ale' returns both alex and alexander
-      final aleResults = await directory.searchUsers('ale');
-      expect(aleResults.length, equals(2));
-      final handles = aleResults.map((p) => p.username).toList();
-      expect(handles, containsAll(['@alex', '@alexander']));
-
-      // Non-matching query
-      final emptyResults = await directory.searchUsers('charlie');
-      expect(emptyResults, isEmpty);
+      // Lookup is exact-only: partial names never reveal other users.
+      expect(await directory.lookupProfile('al'), isNull);
+      expect(await directory.lookupProfile('ale'), isNull);
+      expect((await directory.lookupProfile('@alex'))?.accountId, 'uid_alex');
+      expect((await directory.lookupProfile('alexander'))?.accountId, 'uid_alexander');
+      expect(await directory.lookupProfile('charlie'), isNull);
     });
 
     test('Phase B: MITM Key Change Detection compares known local key with directory', () async {
@@ -121,7 +111,6 @@ void main() {
         accountId: 'acc_partner',
         username: '@partner',
         publicIdentityKey: originalKey,
-        lastSeen: DateTime.now(),
       );
       final isKeyChangedVerified = localAcc.publicIdentityKey != null &&
           localAcc.publicIdentityKey != directoryProfileVerified.publicIdentityKey;
@@ -132,7 +121,6 @@ void main() {
         accountId: 'acc_partner',
         username: '@partner',
         publicIdentityKey: tamperedKey,
-        lastSeen: DateTime.now(),
       );
       final isKeyChangedTampered = localAcc.publicIdentityKey != null &&
           localAcc.publicIdentityKey != directoryProfileTampered.publicIdentityKey;

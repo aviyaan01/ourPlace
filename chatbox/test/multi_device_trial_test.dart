@@ -102,7 +102,6 @@ void main() {
           accountId: 'acc_bob_999',
           username: '@bob',
           publicIdentityKey: bobPubKey,
-          lastSeen: DateTime.now(),
         ),
       );
 
@@ -149,7 +148,6 @@ void main() {
         accountId: 'acc_alex_123',
         username: '@alex',
         publicIdentityKey: alicePub,
-        lastSeen: DateTime.now(),
       ));
 
       // Start reactive relay listener on @twilight's device
@@ -241,7 +239,6 @@ void main() {
             accountId: 'acc_${username.replaceAll('@', '')}',
             username: username,
             publicIdentityKey: pubKey,
-            lastSeen: DateTime.now(),
           ),
         );
       }
@@ -309,7 +306,6 @@ void main() {
         accountId: 'acc_frank_1',
         username: '@frank',
         publicIdentityKey: frankPub,
-        lastSeen: DateTime.now(),
       ));
 
       await relayService.enqueueMessage(
@@ -355,7 +351,6 @@ void main() {
         accountId: 'acc_bob_real',
         username: '@bob',
         publicIdentityKey: await CryptoKeyUtils.encodePublicKey(realBob),
-        lastSeen: DateTime.now(),
       ));
 
       // ...but an attacker encrypts with their own key and claims to be @bob.

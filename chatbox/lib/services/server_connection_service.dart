@@ -11,7 +11,7 @@ enum ServerConnectionMode {
   /// Isolated test / in-memory environment (`AppEnvironment.isTesting`).
   testing,
 
-  /// Device cannot reach Firebase Realtime Database (no WiFi/data or socket down).
+  /// Device cannot reach Firebase Realtime Database (no network or socket down).
   offline,
 
   /// Firebase Realtime Database socket is reachable, OR user is in app, but
@@ -65,10 +65,10 @@ class ServerConnectionStatus {
         return 'Connected to Nest relay & directory (${AppConstants.firebaseDatabaseUrl}).';
       case ServerConnectionMode.localOnly:
         if (authConfigurationMissing) {
-          return 'Server reachable over network, but Firebase Email/Password Authentication is disabled on project ourplace-chat (CONFIGURATION_NOT_FOUND). Sign-ins fall back to device-local accounts until enabled.';
+          return "Server sign-in isn't enabled for this project yet. You can use the app on this phone, but you can't reach other people until it is.";
         }
         if (rtdbConnected) {
-          return 'Firebase server is reachable over WiFi, but this session is not signed into Firebase Auth. Sign out and sign back in after enabling server auth.';
+          return 'Connected to the server, but not signed in. Sign out and sign in again.';
         }
         return 'Running with a local-only account; waiting for server authentication.';
       case ServerConnectionMode.offline:

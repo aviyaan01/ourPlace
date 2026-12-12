@@ -44,7 +44,15 @@ void main() {
       svc.updateForTest(rtdbConnected: true, firebaseAuthenticated: false);
       expect(svc.currentStatus.mode, ServerConnectionMode.localOnly);
       expect(svc.currentStatus.statusLabel, 'Auth Required');
-      expect(svc.currentStatus.detailMessage, contains('CONFIGURATION_NOT_FOUND'));
+      expect(svc.currentStatus.detailMessage,
+          "Server sign-in isn't enabled for this project yet. You can use the app on this phone, but you can't reach other people until it is.");
+      expect(svc.currentStatus.detailMessage, isNot(contains('WiFi')));
+
+      // Signed out while the server is reachable
+      svc.clearAuthConfigurationMissing();
+      svc.updateForTest(rtdbConnected: true, firebaseAuthenticated: false);
+      expect(svc.currentStatus.detailMessage,
+          'Connected to the server, but not signed in. Sign out and sign in again.');
 
       // Firebase Auth succeeds
       svc.clearAuthConfigurationMissing();
@@ -99,7 +107,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Server: Auth Required'), findsOneWidget);
-      expect(find.textContaining('CONFIGURATION_NOT_FOUND'), findsOneWidget);
+      expect(find.textContaining("Server sign-in isn't enabled"), findsOneWidget);
       expect(find.text('Reconnect'), findsOneWidget);
 
       await appDb.close();

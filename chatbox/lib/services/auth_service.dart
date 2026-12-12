@@ -399,7 +399,8 @@ class LocalAuthService implements AuthService {
     await _encryptionService.initializeUserKeys(accountId);
     final publicIdentityKey = await _encryptionService.getPublicIdentityKey();
 
-    // 6. Atomic claim in /usernames and write /users/$uid/profile when authenticated with Firebase.
+    // 6. Atomic claim in /usernames when authenticated with Firebase. The
+    //    public key is published to /directory below; nothing else is stored.
     if (firebaseUid != null && firebaseUid.isNotEmpty) {
       final rtdb = FirebaseDatabase.instanceFor(
         app: Firebase.app(),
@@ -409,15 +410,8 @@ class LocalAuthService implements AuthService {
         // Atomic claim under /usernames/$clean = accountId (rules reject a
         // second claim, which is how a lost race on the same name surfaces).
         await rtdb.ref('usernames').child(clean).set(accountId);
-
-        // Write profile under /users/$accountId/profile
-        await rtdb.ref('users').child(accountId).child('profile').set({
-          'username': normalized,
-          'publicIdentityKey': publicIdentityKey,
-          'createdAt': ServerValue.timestamp,
-        });
       } catch (e) {
-        debugPrint('LocalAuthService: Remote username claim / profile write notice: $e');
+        debugPrint('LocalAuthService: Remote username claim notice: $e');
         // Only roll back if another account genuinely owns this username in /usernames
         bool claimedByOther = false;
         try {
@@ -442,14 +436,6 @@ class LocalAuthService implements AuthService {
             code: 'USERNAME_TAKEN',
           );
         }
-      }
-
-      // Server-side verifier for remote recovery reset (best-effort so registration
-      // still succeeds if /recovery rules have not been published to RTDB yet).
-      try {
-        await _publishRecoveryVerifier(accountId, recoveryHash, recoverySalt);
-      } catch (e) {
-        debugPrint('LocalAuthService: Remote recovery verifier notice (non-fatal): $e');
       }
     }
 
@@ -478,7 +464,6 @@ class LocalAuthService implements AuthService {
           accountId: accountId,
           username: normalized,
           publicIdentityKey: publicIdentityKey,
-          lastSeen: DateTime.now().toUtc(),
         ),
       );
     } catch (_) {}
@@ -641,16 +626,8 @@ class LocalAuthService implements AuthService {
     if (account == null && firebaseUid != null) {
       String remotePubKey = '';
       try {
-        final rtdb = FirebaseDatabase.instanceFor(
-          app: Firebase.app(),
-          databaseURL: AppConstants.firebaseDatabaseUrl,
-        );
-        final profileSnap =
-            await rtdb.ref('users').child(firebaseUid).child('profile').get();
-        if (profileSnap.exists && profileSnap.value is Map) {
-          final profileMap = Map<String, dynamic>.from(profileSnap.value as Map);
-          remotePubKey = profileMap['publicIdentityKey'] as String? ?? '';
-        }
+        final published = await _directory.lookupProfile(normalized);
+        remotePubKey = published?.publicIdentityKey ?? '';
       } catch (remoteError) {
         debugPrint(
             'LocalAuthService: Remote profile restoration notice: $remoteError');
@@ -747,40 +724,10 @@ class LocalAuthService implements AuthService {
         if (!claimSnap.exists) {
           await claimRef.set(firebaseUid);
         }
-        // Also ensure /users/$firebaseUid/profile exists
-        final profileRef = rtdb.ref('users').child(firebaseUid).child('profile');
-        final profileSnap = await profileRef.get();
-        if (!profileSnap.exists ||
-            (profileSnap.value is Map &&
-                (profileSnap.value as Map)['publicIdentityKey'] != devicePubKey)) {
-          await profileRef.set({
-            'username': normalized,
-            'publicIdentityKey': devicePubKey,
-            'createdAt': ServerValue.timestamp,
-          });
-        }
       } catch (e) {
-        debugPrint('LocalAuthService: /usernames or /profile sync on login notice: $e');
+        debugPrint('LocalAuthService: /usernames sync on login notice: $e');
       }
 
-      // Accounts created before server-side recovery existed have no
-      // /recovery verifier yet; upload the one stored on this device.
-      final hash = account.recoveryKeyHash;
-      final salt = account.recoveryKeySalt;
-      if (hash != null && hash.isNotEmpty && salt != null && salt.isNotEmpty) {
-        try {
-          final rtdb = FirebaseDatabase.instanceFor(
-            app: Firebase.app(),
-            databaseURL: AppConstants.firebaseDatabaseUrl,
-          );
-          final existing = await rtdb.ref('recovery').child(firebaseUid).child('hash').get();
-          if (existing.value != hash) {
-            await _publishRecoveryVerifier(firebaseUid, hash, salt);
-          }
-        } catch (e) {
-          debugPrint('LocalAuthService: recovery verifier sync notice: $e');
-        }
-      }
     }
 
     // 5c. Update remote presence / directory
@@ -791,7 +738,6 @@ class LocalAuthService implements AuthService {
           accountId: account.accountId,
           username: normalized,
           publicIdentityKey: pubKey,
-          lastSeen: DateTime.now().toUtc(),
         ),
       );
     } catch (_) {}
@@ -836,6 +782,37 @@ class LocalAuthService implements AuthService {
     // With Firebase configured, the server is the source of truth: the
     // Firebase password must change too, or the next online login fails.
     if (Firebase.apps.isNotEmpty) {
+      // Same phone, still signed in: verify the phrase on-device and change
+      // the Firebase password directly. Works on the free plan, no server
+      // function needed (Firebase may still demand a recent sign-in).
+      final local = await _db.getAccountByUsername(normalized);
+      final fbUser = FirebaseAuth.instance.currentUser;
+      if (local != null && fbUser != null && fbUser.uid == local.accountId) {
+        if (!local.verifyRecoveryKey(recoveryPhrase)) {
+          throw const AuthException(
+            'Invalid recovery phrase for this account',
+            code: 'INVALID_RECOVERY_KEY',
+          );
+        }
+        try {
+          await fbUser.updatePassword(newPassword);
+        } catch (e) {
+          debugPrint('LocalAuthService: on-device Firebase password update failed: $e');
+          throw const AuthException(
+            'The server only allows a password change shortly after signing in, and the recovery-key reset service is not set up yet. Your password was not changed.',
+            code: 'RESET_FAILED',
+          );
+        }
+        await _db.resetPasswordWithRecoveryKey(
+          username: normalized,
+          recoveryPhrase: recoveryPhrase,
+          newPlaintextPassword: newPassword,
+        );
+        _throttlingService.reset(normalized);
+        return true;
+      }
+
+      // New phone: only the paid-plan Cloud Function can reset the password.
       await _resetRemotePassword(
         username: normalized,
         recoveryPhrase: recoveryPhrase,
@@ -920,16 +897,6 @@ class LocalAuthService implements AuthService {
     }
   }
 
-  /// Writes the recovery-key verifier to /recovery/{uid}. Only the PBKDF2 hash
-  /// and salt are stored; the phrase never leaves the device here.
-  Future<void> _publishRecoveryVerifier(String uid, String hash, String salt) async {
-    final rtdb = FirebaseDatabase.instanceFor(
-      app: Firebase.app(),
-      databaseURL: AppConstants.firebaseDatabaseUrl,
-    );
-    await rtdb.ref('recovery').child(uid).set({'hash': hash, 'salt': salt});
-  }
-
   @override
   Future<bool> setRecoveryKey({
     required String username,
@@ -943,28 +910,6 @@ class LocalAuthService implements AuthService {
     final normalized = HashUtils.normalizeUsername(username);
     final salt = HashUtils.generateSalt();
     final hash = RecoveryKeyUtils.hashRecoveryKey(recoveryPhrase, salt);
-
-    // Keep the server verifier in step, otherwise the old phrase would still
-    // reset the Firebase password and the new one would not.
-    if (Firebase.apps.isNotEmpty) {
-      final account = await _db.getAccountByUsername(normalized);
-      final uid = FirebaseAuth.instance.currentUser?.uid;
-      if (account == null || uid == null || uid != account.accountId) {
-        throw const AuthException(
-          'Sign in online to change your recovery key.',
-          code: 'NOT_SIGNED_IN',
-        );
-      }
-      try {
-        await _publishRecoveryVerifier(uid, hash, salt);
-      } catch (e) {
-        debugPrint('LocalAuthService: recovery verifier upload failed: $e');
-        throw const AuthException(
-          'Could not save your new recovery key. Check your connection and try again.',
-          code: 'RECOVERY_KEY_SYNC_FAILED',
-        );
-      }
-    }
 
     return await _db.setAccountRecoveryKey(
       normalized,

@@ -257,7 +257,8 @@ class _InboxScreenState extends State<InboxScreen> {
       });
       _searchDebounceTimer = Timer(const Duration(milliseconds: 300), () async {
         try {
-          final results = await DefaultUserDirectoryService().searchUsers(clean);
+          final match = await DefaultUserDirectoryService().lookupProfile(clean);
+          final results = <DirectoryProfile>[?match];
           if (_searchRequestId != currentRequestId || !mounted) return;
 
           for (final p in results) {
