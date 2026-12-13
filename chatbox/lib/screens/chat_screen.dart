@@ -274,7 +274,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _loadError = 'Could not load messages. Pull down or reopen the chat to retry.';
+          _loadError = 'Couldn\'t load messages. Tap to retry.';
         });
       }
     }
@@ -370,9 +370,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 16),
               ListTile(
-                leading: const Icon(Icons.photo_library_outlined, color: Colors.pinkAccent),
+                leading: const Icon(Icons.photo_library_outlined, color: AppTheme.rose),
                 title: const Text('Send Romantic Sunset Photo', style: TextStyle(color: Colors.white)),
-                subtitle: const Text('Encrypted client-side with AES-256-GCM', style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12)),
+                subtitle: const Text('Encrypted', style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12)),
                 onTap: () async {
                   Navigator.of(ctx).pop();
                   final sampleBytes = await _chatRepository.mediaStorageService
@@ -392,7 +392,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ListTile(
                 leading: const Icon(Icons.mic_none_rounded, color: Colors.amberAccent),
                 title: const Text('Record Voice Note', style: TextStyle(color: Colors.white)),
-                subtitle: const Text('Record voice clip with waveform scrubber', style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12)),
+                subtitle: const Text('Hold to record', style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12)),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   _startVoiceRecording();
@@ -554,7 +554,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (conn == null || !conn.isConnected) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Couple Space requires an active Love Connection ❤️ Connect in Profile.'),
+          content: Text('Connect your partner first'),
           backgroundColor: Color(0xFF383838),
         ),
       );
@@ -581,7 +581,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (conn == null || !conn.isConnected) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('You need an active Love Connection to share conversations. Connect with your partner in Profile ❤️'),
+            content: Text('Connect your partner first'),
             backgroundColor: Color(0xFF383838),
           ),
         );
@@ -600,7 +600,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Unable to share: $e'),
+          content: Text('Couldn\'t share'),
           backgroundColor: const Color(0xFF2E1A1A),
         ),
       );
@@ -656,7 +656,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           ? _ChatStatusMessage(
                               icon: Icons.lock_outline,
                               message:
-                                  'No messages yet.\nSay hello to ${widget.partnerName} — messages are end-to-end encrypted.',
+                                  'No messages yet',
                             )
                           : GestureDetector(
                       onTap: () => FocusScope.of(context).unfocus(),

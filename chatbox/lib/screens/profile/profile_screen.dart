@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:chatbox/widgets/info_hint.dart';
 import 'package:flutter/services.dart';
-import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/core/utils/recovery_key_utils.dart';
 import 'package:chatbox/database/local_database.dart';
@@ -32,6 +32,9 @@ class ProfileScreen extends StatefulWidget {
   final ConversationSharingService? conversationSharingService;
   final ChatRepository? chatRepository;
 
+  /// True when shown as the Me tab: no back arrow, sign-out doesn't pop.
+  final bool embedded;
+
   const ProfileScreen({
     super.key,
     this.currentUser,
@@ -42,6 +45,7 @@ class ProfileScreen extends StatefulWidget {
     this.loveConnectionService,
     this.conversationSharingService,
     this.chatRepository,
+    this.embedded = false,
   });
 
   @override
@@ -140,8 +144,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       SnackBar(
         content: Text(
           _discreetModeEnabled
-              ? 'Discreet alert triggered: "Nest • New private message received"'
-              : 'Alert triggered with cleartext preview.',
+              ? 'Alert sent'
+              : 'Alert sent',
           style: const TextStyle(
             color: AppTheme.notificationTextPrimary,
             fontWeight: FontWeight.w600,
@@ -205,7 +209,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       Navigator.of(context).pop();
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('App passcode updated successfully'),
+                          content: Text('Passcode updated'),
                           backgroundColor: Color(0xFF2E2E2E),
                         ),
                       );
@@ -351,7 +355,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Store these 12 words offline in a private place. This phrase is required to restore account access if you forget your password.',
+                      'Write these 12 words down. They are the only way to reset your password.',
                       style: TextStyle(color: Colors.white54, fontSize: 12.5),
                     ),
                     const SizedBox(height: 16),
@@ -410,7 +414,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                     content: Text(
-                                      'Generated and saved new recovery key',
+                                      'New recovery key saved',
                                     ),
                                     backgroundColor: Color(0xFF2E2E2E),
                                   ),
@@ -447,7 +451,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
                                   content: Text(
-                                    'Recovery phrase copied to clipboard',
+                                    'Copied',
                                   ),
                                   backgroundColor: Color(0xFF2E2E2E),
                                 ),
@@ -532,7 +536,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Zero Cloud Telemetry Guarantee • Stored strictly on device',
+                      'Stored on this phone only',
                       style: TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                     const SizedBox(height: 12),
@@ -551,7 +555,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           if (logs.isEmpty) {
                             return const Center(
                               child: Text(
-                                'No security events recorded yet.',
+                                'No events',
                                 style: TextStyle(
                                   color: Colors.white38,
                                   fontSize: 13,
@@ -691,13 +695,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 padding: const EdgeInsets.symmetric(vertical: 8.0),
                 child: Row(
                   children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 8),
+                    if (!widget.embedded) ...[
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     const Text(
-                      'Profile & Privacy',
+                      'Me',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 20,
@@ -745,7 +751,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           const SizedBox(height: 4),
                           const Text(
-                            'Public Identity • Anonymous',
+                            'Anonymous',
                             style: TextStyle(
                               color: AppTheme.textSecondary,
                               fontSize: 13,
@@ -808,8 +814,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 const SizedBox(height: 2),
                                 Text(
                                   _appLockEnabled
-                                      ? 'On • Passcode after reopening or 5 min away'
-                                      : 'Off • Opens straight to your chats',
+                                      ? 'On'
+                                      : 'Off',
                                   style: TextStyle(
                                     color: _appLockEnabled
                                         ? const Color(0xFF4CAF50)
@@ -823,7 +829,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Switch(
                             key: const ValueKey('app_lock_switch'),
                             value: _appLockEnabled,
-                            activeThumbColor: Colors.white,
                             activeTrackColor: const Color(0xFF555555),
                             onChanged: _handleToggleAppLock,
                           ),
@@ -887,7 +892,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ),
                             Switch(
                               value: _biometricsEnabled,
-                              activeThumbColor: Colors.white,
                               activeTrackColor: const Color(0xFF555555),
                               onChanged: _biometricsAvailable
                                   ? (val) async {
@@ -1027,7 +1031,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Icon(Icons.visibility, color: Colors.white, size: 20),
                           SizedBox(width: 8),
                           Text(
-                            'Privacy & Presence (Phase 13)',
+                            'Privacy',
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 16,
@@ -1036,34 +1040,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Zero Telemetry • You control what your partner sees',
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
                       const SizedBox(height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Share Online Status & Last Seen',
-                          style: TextStyle(
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: const Text(
+                                'Show online',
+                                style: TextStyle(
                             color: Colors.white,
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: const Text(
-                          'When disabled, you appear permanently offline to your partner.',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                          ),
+                                ),
+                              ),
+                            ),
+                            InfoHint("Your partner sees when you're online."),
+                          ],
                         ),
                         value: _presenceSharingEnabled,
-                        activeThumbColor: const Color(0xFF00E676),
                         onChanged: (val) async {
                           setState(() {
                             _presenceSharingEnabled = val;
@@ -1074,23 +1069,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const Divider(color: Color(0xFF333333), height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Share Typing Indicator',
-                          style: TextStyle(
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: const Text(
+                                'Show typing',
+                                style: TextStyle(
                             color: Colors.white,
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: const Text(
-                          'When disabled, partner will not see "typing..." when you write.',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                          ),
+                                ),
+                              ),
+                            ),
+                            InfoHint("Your partner sees typing while you write."),
+                          ],
                         ),
                         value: _typingSharingEnabled,
-                        activeThumbColor: const Color(0xFFFF80AB),
                         onChanged: (val) async {
                           setState(() {
                             _typingSharingEnabled = val;
@@ -1123,7 +1117,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           SizedBox(width: 8),
                           Text(
-                            'Notifications & Privacy (Phase 14)',
+                            'Alerts',
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 16,
@@ -1132,34 +1126,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Zero Plaintext • Silent wake-up pings & lock screen privacy',
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
                       const SizedBox(height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Push Notifications',
-                          style: TextStyle(
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: const Text(
+                                'Notifications',
+                                style: TextStyle(
                             color: Colors.white,
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: const Text(
-                          'Allow silent wake-up signals when the app is in background.',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                          ),
+                                ),
+                              ),
+                            ),
+                            InfoHint('Silent wake-up signal when the app is closed.'),
+                          ],
                         ),
                         value: _notificationsEnabled,
-                        activeThumbColor: const Color(0xFF00E676),
                         onChanged: (val) async {
                           setState(() {
                             _notificationsEnabled = val;
@@ -1170,23 +1155,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const Divider(color: Color(0xFF333333), height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Discreet Mode',
-                          style: TextStyle(
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: const Text(
+                                'Hide previews',
+                                style: TextStyle(
                             color: Colors.white,
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: const Text(
-                          'Hide sender & message preview on lock screen. Displays "New private message".',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                          ),
+                                ),
+                              ),
+                            ),
+                            InfoHint("The lock screen only says New private message."),
+                          ],
                         ),
                         value: _discreetModeEnabled,
-                        activeThumbColor: const Color(0xFFFFB300),
                         onChanged: (val) async {
                           setState(() {
                             _discreetModeEnabled = val;
@@ -1197,23 +1181,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const Divider(color: Color(0xFF333333), height: 16),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Sound & Haptics',
-                          style: TextStyle(
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: const Text(
+                                'Sound',
+                                style: TextStyle(
                             color: Colors.white,
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: const Text(
-                          'Play discrete alert sound and subtle vibration on new messages.',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                          ),
+                                ),
+                              ),
+                            ),
+                            InfoHint('Sound and vibration for new messages.'),
+                          ],
                         ),
                         value: _soundEnabled,
-                        activeThumbColor: Colors.white70,
                         onChanged: (val) async {
                           setState(() {
                             _soundEnabled = val;
@@ -1323,14 +1306,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           height: 1.4,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Endpoint: ${AppConstants.firebaseDatabaseUrl}',
-                        style: TextStyle(
-                          color: Colors.white38,
-                          fontSize: 11,
-                        ),
-                      ),
                       const SizedBox(height: 14),
                       SizedBox(
                         width: double.infinity,
@@ -1374,51 +1349,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 20),
 
-              /// Privacy Architecture Info Card
-              Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF242424),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFF333333)),
-                ),
-                padding: const EdgeInsets.all(16.0),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.shield_outlined,
-                          color: Colors.white70,
-                          size: 18,
-                        ),
-                        SizedBox(width: 8),
-                        Text(
-                          'Privacy Guarantee',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      '• No Gmail or personal email required\n'
-                      '• No phone number or contacts collected\n'
-                      '• Chat history is stored locally on device\n'
-                      '• Local App Passcode & Biometric Security Active\n'
-                      '• Three-tier credential separation enforced',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 12.5,
-                        height: 1.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
               const SizedBox(height: 28),
 
               /// Sign Out Button
@@ -1427,7 +1357,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   height: 50,
                   child: OutlinedButton.icon(
                     onPressed: () async {
-                      Navigator.of(context).pop();
+                      if (!widget.embedded) Navigator.of(context).pop();
                       widget.appLockService?.lockApp();
                       await widget.authRepository!.signOut();
                     },
@@ -1482,7 +1412,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: isConnected
-                  ? const Color(0xFFFF6B81).withValues(alpha: 0.5)
+                  ? AppTheme.rose.withValues(alpha: 0.5)
                   : const Color(0xFF333333),
               width: isConnected ? 1.5 : 1.0,
             ),
@@ -1519,7 +1449,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     decoration: BoxDecoration(
                       color: isConnected
-                          ? Colors.pinkAccent.withValues(alpha: 0.2)
+                          ? AppTheme.rose.withValues(alpha: 0.2)
                           : isPendingSent || isPendingReceived
                           ? Colors.amberAccent.withValues(alpha: 0.15)
                           : Colors.white10,
@@ -1535,7 +1465,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           : '0 OF 1 ACTIVE',
                       style: TextStyle(
                         color: isConnected
-                            ? const Color(0xFFFF6B81)
+                            ? AppTheme.rose
                             : isPendingSent || isPendingReceived
                             ? Colors.amberAccent
                             : Colors.white60,
@@ -1555,9 +1485,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     CircleAvatar(
                       radius: 20,
-                      backgroundColor: const Color(
-                        0xFFFF6B81,
-                      ).withValues(alpha: 0.2),
+                      backgroundColor: AppTheme.rose.withValues(alpha: 0.2),
                       child: const Text('💕', style: TextStyle(fontSize: 18)),
                     ),
                     const SizedBox(width: 12),
@@ -1606,7 +1534,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         SizedBox(height: 2),
                         Text(
-                          'Display couple badge on identity',
+                          'Show couple badge',
                           style: TextStyle(
                             color: Color(0xFFAAAAAA),
                             fontSize: 12,
@@ -1616,10 +1544,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     Switch(
                       value: conn.isVisibleOnProfile,
-                      activeThumbColor: Colors.pinkAccent,
-                      activeTrackColor: Colors.pinkAccent.withValues(
-                        alpha: 0.4,
-                      ),
                       onChanged: (val) async {
                         await _loveConnectionService.setVisibilityOnProfile(
                           val,
@@ -1642,7 +1566,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       size: 16,
                     ),
                     label: const Text(
-                      'Open Couple Space ❤️',
+                      'Couple space',
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
@@ -1690,7 +1614,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.pinkAccent,
+                      backgroundColor: AppTheme.rose,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
                       ),
@@ -1737,7 +1661,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ] else if (isPendingSent) ...[
                 // Request Sent pending
                 Text(
-                  'Waiting for ${conn.partnerUsername} to accept your invitation...',
+                  'Waiting for ${conn.partnerUsername}',
                   style: const TextStyle(color: Colors.white70, fontSize: 13),
                 ),
                 const SizedBox(height: 12),
@@ -1766,7 +1690,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ] else if (isPendingReceived) ...[
                 // Request Received
                 Text(
-                  '${conn.partnerUsername} wants to establish a Love Connection with you! ❤️',
+                  '${conn.partnerUsername} wants to connect',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 13,
@@ -1779,7 +1703,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Expanded(
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.pinkAccent,
+                          backgroundColor: AppTheme.rose,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(16),
@@ -1793,7 +1717,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           );
                         },
                         child: const Text(
-                          'Accept ❤️',
+                          'Accept',
                           style: TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -1817,7 +1741,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ] else ...[
                 // None
                 const Text(
-                  'Nest is strictly 1-to-1 for couples. Connect with your partner using their anonymous @username to activate couple features.',
+                  'Connect with your partner',
                   style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 13),
                 ),
                 const SizedBox(height: 14),
@@ -1870,7 +1794,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Enter your partner\'s anonymous @username to send a Love Connection request:',
+              'Partner\'s @username',
               style: TextStyle(color: Colors.white70, fontSize: 13),
             ),
             const SizedBox(height: 12),
@@ -1908,7 +1832,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.pinkAccent,
+              backgroundColor: AppTheme.rose,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
@@ -1928,7 +1852,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        'Love Connection request sent to @$text! ❤️',
+                        'Request sent to @$text',
                       ),
                       backgroundColor: const Color(0xFF2E2428),
                     ),
@@ -1966,7 +1890,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         content: const Text(
-          'Are you sure you want to disconnect? Your device\'s local chat history will remain completely safe on your phone, but couple features will be paused.',
+          'Disconnect? Your chats stay on this phone.',
           style: TextStyle(color: Colors.white70, fontSize: 13),
         ),
         actions: [

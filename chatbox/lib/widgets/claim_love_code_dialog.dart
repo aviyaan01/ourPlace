@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:chatbox/services/conversation_sharing_service.dart';
 
@@ -68,7 +69,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
     final code = _codeController.text.trim();
     if (code.length != 6) {
       setState(() {
-        _errorMessage = 'Please enter a valid 6-digit Love Code.';
+        _errorMessage = 'Enter the 6-digit code';
       });
       return;
     }
@@ -122,7 +123,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
       actionsPadding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
       title: Row(
         children: [
-          const Icon(Icons.favorite_rounded, color: Colors.pinkAccent, size: 22),
+          const Icon(Icons.favorite_rounded, color: AppTheme.rose, size: 22),
           const SizedBox(width: 8),
           const Text(
             'Redeem Love Code',
@@ -167,7 +168,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
               ),
             ] else ...[
               Text(
-                'Enter the 6-digit One-Time Love Code shown on ${widget.lovePartnerUsername}\'s screen:',
+                'Code from ${widget.lovePartnerUsername}',
                 style: const TextStyle(color: Color(0xFFAAAAAA), fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -205,7 +206,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: Colors.pinkAccent, width: 1.5),
+                    borderSide: const BorderSide(color: AppTheme.rose, width: 1.5),
                   ),
                 ),
                 onSubmitted: (_) => _handleClaim(),
@@ -246,7 +247,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
             child: ElevatedButton(
               onPressed: () => Navigator.of(context).pop(),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.pinkAccent,
+                backgroundColor: AppTheme.rose,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               ),
               child: const Text(
@@ -263,7 +264,7 @@ class _ClaimLoveCodeDialogState extends State<ClaimLoveCodeDialog> {
           ElevatedButton(
             onPressed: _isLoading ? null : _handleClaim,
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.pinkAccent,
+              backgroundColor: AppTheme.rose,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
             ),

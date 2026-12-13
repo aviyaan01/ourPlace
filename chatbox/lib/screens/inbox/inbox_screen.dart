@@ -13,6 +13,7 @@ import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/repositories/conversation_repository.dart';
 import 'package:chatbox/screens/chat_screen.dart';
 import 'package:chatbox/widgets/conversation_tile.dart';
+import 'package:chatbox/widgets/empty_state.dart';
 import 'package:chatbox/services/server_connection_service.dart';
 import 'package:chatbox/services/user_directory_service.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
@@ -367,7 +368,7 @@ class _InboxScreenState extends State<InboxScreen> {
               setState(() => _connectionStatus = updated);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('Server status: ${updated.statusLabel}'),
+                  content: Text(updated.statusLabel),
                   backgroundColor: const Color(0xFF383838),
                 ),
               );
@@ -432,8 +433,8 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
         content: Text(
           conversation.isLoveConnection
-              ? 'This will permanently delete your message history with ${conversation.partner.username} from this device. Your Love Connection status will remain intact unless you disconnect in Profile.'
-              : 'This will permanently delete your conversation history with ${conversation.partner.username} from this device.',
+              ? 'Deletes the messages on this phone. Your connection stays.'
+              : 'Deletes the messages on this phone.',
           style: const TextStyle(color: Colors.white70, fontSize: 13.5),
         ),
         actions: [
@@ -566,7 +567,7 @@ class _InboxScreenState extends State<InboxScreen> {
     if (clean == HashUtils.rawUsername(_activeUserId)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('You cannot start a conversation with yourself.'),
+          content: Text('That\'s you'),
           backgroundColor: Color(0xFF383838),
         ),
       );
@@ -589,7 +590,7 @@ class _InboxScreenState extends State<InboxScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not start the conversation: $e'),
+          content: Text('Couldn\'t open the chat'),
           backgroundColor: const Color(0xFF383838),
         ),
       );
@@ -638,7 +639,7 @@ class _InboxScreenState extends State<InboxScreen> {
                                     const Padding(
                                       padding: EdgeInsets.symmetric(horizontal: 22.0, vertical: 8.0),
                                       child: Text(
-                                        'Type at least 3 characters to search network users',
+                                        '3+ characters',
                                         style: TextStyle(
                                           color: Colors.white38,
                                           fontSize: 12,
@@ -795,8 +796,8 @@ class _InboxScreenState extends State<InboxScreen> {
                                   /// Love Connection Section (Always pinned at top when not searching)
                                   _buildSectionHeader(
                                     loveConversations.isNotEmpty
-                                        ? '❤️ LOVE CONNECTION'
-                                        : '❤️ LOVE CONNECTION (0/1)',
+                                        ? 'COUPLE'
+                                        : 'COUPLE',
                                     hasAccent: true,
                                   ),
                                   if (loveConversations.isNotEmpty)
@@ -1000,7 +1001,7 @@ class _InboxScreenState extends State<InboxScreen> {
                 cursorColor: Colors.white,
                 decoration: const InputDecoration(
                   border: InputBorder.none,
-                  hintText: 'Search conversations or @username...',
+                  hintText: 'Search',
                   hintStyle: TextStyle(color: Colors.white38, fontSize: 14),
                 ),
               ),
@@ -1022,7 +1023,7 @@ class _InboxScreenState extends State<InboxScreen> {
       child: Text(
         title,
         style: TextStyle(
-          color: hasAccent ? const Color(0xFFFF6B81) : AppTheme.textSecondary,
+          color: hasAccent ? AppTheme.rose : AppTheme.textSecondary,
           fontSize: 12,
           fontWeight: FontWeight.bold,
           letterSpacing: 1.1,
@@ -1034,58 +1035,26 @@ class _InboxScreenState extends State<InboxScreen> {
   Widget _buildEmptyState() {
     final clean = HashUtils.rawUsername(_searchQuery);
     final String title;
-    final String subtitle;
     final IconData icon;
 
     if (_searchError != null) {
       icon = Icons.wifi_off_rounded;
-      title = 'Search failed, check connection';
-      subtitle = 'Unable to reach the network directory. Please check your connection.';
+      title = 'Can\'t reach the server';
     } else if (_isSearchingRemote) {
       icon = Icons.search;
-      title = 'Searching directory...';
-      subtitle = 'Looking up "$_searchQuery" across users.';
+      title = 'Searching…';
     } else if (clean.length < 3 && _searchQuery.isNotEmpty) {
       icon = Icons.text_fields_rounded;
-      title = 'Keep typing...';
-      subtitle = 'Type at least 3 characters to search network users.';
+      title = '3+ characters';
     } else if (_searchQuery.isNotEmpty) {
       icon = Icons.search_off;
-      title = 'No user found';
-      subtitle = 'No registered users found matching "$_searchQuery".';
+      title = 'No one found';
     } else {
       icon = Icons.chat_bubble_outline;
-      title = 'Your inbox is clear';
-      subtitle = 'Tap the + button below to start a private conversation.';
+      title = 'No chats yet';
     }
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              color: Colors.white30,
-              size: 48,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              style: const TextStyle(color: Colors.white54, fontSize: 13),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
+    return EmptyState(icon: icon, title: title);
   }
 
   Widget _buildEmptyLoveCard() {
@@ -1095,7 +1064,7 @@ class _InboxScreenState extends State<InboxScreen> {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            const Color(0xFFFF4D6D).withValues(alpha: 0.15),
+            AppTheme.rose.withValues(alpha: 0.15),
             const Color(0xFF383838),
           ],
           begin: Alignment.topLeft,
@@ -1103,7 +1072,7 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: const Color(0xFFFF6B81).withValues(alpha: 0.3),
+          color: AppTheme.rose.withValues(alpha: 0.3),
         ),
       ),
       child: Row(
@@ -1111,12 +1080,12 @@ class _InboxScreenState extends State<InboxScreen> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFFFF4D6D).withValues(alpha: 0.2),
+              color: AppTheme.rose.withValues(alpha: 0.2),
               shape: BoxShape.circle,
             ),
             child: const Icon(
               Icons.favorite,
-              color: Color(0xFFFF6B81),
+              color: AppTheme.rose,
               size: 24,
             ),
           ),
@@ -1126,19 +1095,11 @@ class _InboxScreenState extends State<InboxScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Connect your Love Partner (0/1)',
+                  'Connect your partner',
                   style: TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
                     fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                const Text(
-                  'Establish a private couple connection for your shared world.',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
                   ),
                 ),
               ],
@@ -1148,7 +1109,7 @@ class _InboxScreenState extends State<InboxScreen> {
           TextButton(
             onPressed: widget.onOpenProfile,
             style: TextButton.styleFrom(
-              backgroundColor: const Color(0xFFFF4D6D),
+              backgroundColor: AppTheme.rose,
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               shape: RoundedRectangleBorder(
@@ -1166,34 +1127,12 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   Widget _buildNoConversationsPlaceholder() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0),
-        child: Column(
-          children: [
-            const Icon(Icons.chat_bubble_outline, color: Colors.white30, size: 40),
-            const SizedBox(height: 12),
-            const Text(
-              'No individual chats yet',
-              style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Find someone by username to start a private, end-to-end encrypted conversation.',
-              style: TextStyle(color: Colors.white54, fontSize: 13),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const ValueKey('inbox_find_people_button'),
-              onPressed: _openDiscover,
-              icon: const Icon(Icons.person_search, size: 18),
-              label: const Text('Find people'),
-            ),
-          ],
-        ),
-      ),
+    return EmptyState(
+      icon: Icons.chat_bubble_outline,
+      title: 'No chats yet',
+      actionLabel: 'Find people',
+      onAction: _openDiscover,
+      actionKey: const ValueKey('inbox_find_people_button'),
     );
   }
-
 }

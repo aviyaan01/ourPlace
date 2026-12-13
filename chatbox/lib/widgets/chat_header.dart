@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 
 /// Custom floating pill-shaped header widget
 class ChatHeader extends StatelessWidget {
@@ -98,7 +99,7 @@ class ChatHeader extends StatelessWidget {
                       const Text(
                         'typing...',
                         style: TextStyle(
-                          color: Color(0xFFFF80AB),
+                          color: AppTheme.rose,
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
                           fontStyle: FontStyle.italic,
@@ -161,7 +162,7 @@ class ChatHeader extends StatelessWidget {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 child: const Text(
-                  '💕 Send luv',
+                  'Send luv',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 12,
@@ -207,7 +208,7 @@ class ChatHeader extends StatelessWidget {
                           children: [
                             Icon(Icons.favorite_rounded, color: Color(0xFFFF4081), size: 18),
                             SizedBox(width: 10),
-                            Text('Couple Space ❤️', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            Text('Couple space', style: TextStyle(color: Colors.white, fontSize: 13)),
                           ],
                         ),
                       ),
@@ -218,7 +219,7 @@ class ChatHeader extends StatelessWidget {
                           children: [
                             Icon(Icons.photo_library_outlined, color: Color(0xFF00E676), size: 18),
                             SizedBox(width: 10),
-                            Text('Shared Memories', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            Text('Memories', style: TextStyle(color: Colors.white, fontSize: 13)),
                           ],
                         ),
                       ),
@@ -227,9 +228,9 @@ class ChatHeader extends StatelessWidget {
                         value: 'share',
                         child: Row(
                           children: [
-                            Icon(Icons.share_outlined, color: Colors.pinkAccent, size: 18),
+                            Icon(Icons.share_outlined, color: AppTheme.rose, size: 18),
                             SizedBox(width: 10),
-                            Text('Share Conversation', style: TextStyle(color: Colors.white, fontSize: 13)),
+                            Text('Share chat', style: TextStyle(color: Colors.white, fontSize: 13)),
                           ],
                         ),
                       ),

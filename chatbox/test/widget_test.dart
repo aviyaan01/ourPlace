@@ -548,10 +548,10 @@ void main() {
 
       // Verify header and branding
       expect(find.text('Nest'), findsOneWidget);
-      expect(find.text('Search conversations or @username...'), findsOneWidget);
+      expect(find.text('Search'), findsOneWidget);
 
       // Verify sections
-      expect(find.text('❤️ LOVE CONNECTION'), findsOneWidget);
+      expect(find.text('COUPLE'), findsOneWidget);
       expect(find.textContaining('CONVERSATIONS'), findsOneWidget);
 
       // Verify partners are listed
@@ -566,6 +566,27 @@ void main() {
 
       expect(find.widgetWithText(ConversationTile, 'Sarah'), findsOneWidget);
       expect(find.widgetWithText(ConversationTile, 'Rahim'), findsNothing);
+    });
+
+    testWidgets('Home has Chats and Me tabs; Me opens inside the tab, not a new page',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(home: HomeScreen(conversationRepository: populatedRepo)),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Chats'), findsOneWidget);
+      expect(find.text('Me'), findsOneWidget);
+      expect(find.byType(ProfileScreen), findsNothing);
+
+      await tester.tap(find.text('Me'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ProfileScreen), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_back), findsNothing);
+
+      await tester.tap(find.text('Chats'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Twilight'), findsOneWidget);
     });
 
     testWidgets('Tapping conversation in Inbox opens ChatScreen and back button returns to Inbox',
@@ -789,7 +810,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('No individual chats yet'), findsOneWidget);
+      expect(find.text('No chats yet'), findsOneWidget);
       expect(find.byKey(const ValueKey('inbox_find_people_button')), findsOneWidget);
       expect(find.text('Sarah'), findsNothing);
       expect(find.text('Twilight'), findsNothing);
@@ -845,7 +866,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Liam'), findsNothing);
-      expect(find.text('No individual chats yet'), findsOneWidget);
+      expect(find.text('No chats yet'), findsOneWidget);
     });
   });
 
@@ -884,8 +905,8 @@ void main() {
       await tester.tap(find.widgetWithText(Tab, 'Create Account'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Choose Username'), findsOneWidget);
-      expect(find.text('Confirm Password'), findsOneWidget);
+      expect(find.text('Username'), findsOneWidget);
+      expect(find.text('Confirm password'), findsOneWidget);
     });
 
     testWidgets('AuthGate presents HomeScreen when authenticated and AuthScreen when signed out',
@@ -966,7 +987,7 @@ void main() {
 
       // Verify header components
       expect(find.text('Twilight'), findsOneWidget);
-      expect(find.text('💕 Send luv'), findsOneWidget);
+      expect(find.text('Send luv'), findsOneWidget);
 
       // Verify input field exists
       expect(find.text('Type a message...'), findsOneWidget);
@@ -993,7 +1014,7 @@ void main() {
       expect(textField.controller?.text, isEmpty);
 
       // Test "Send luv" button interaction
-      await tester.tap(find.text('💕 Send luv'));
+      await tester.tap(find.text('Send luv'));
       await tester.pump(); // Start SnackBar animation
       expect(find.text('💕 Love sent!'), findsOneWidget);
 
@@ -1173,7 +1194,7 @@ void main() {
       );
 
       expect(find.text('Nest'), findsOneWidget);
-      expect(find.text('Enter your 4-digit passcode to unlock'), findsOneWidget);
+      expect(find.text('Enter passcode'), findsOneWidget);
 
       // Enter incorrect code 1234
       await tester.tap(find.text('1'));
@@ -1253,7 +1274,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('Off • Opens straight to your chats'), findsOneWidget);
+      expect(find.text('Off'), findsOneWidget);
       expect(tester.widget<Switch>(find.byKey(const ValueKey('app_lock_switch'))).value, isFalse);
       expect(find.text('Lock App Now'), findsNothing);
 
@@ -1292,7 +1313,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
 
       expect(await lockService.isPasscodeConfigured(), isFalse);
-      expect(find.text('Off • Opens straight to your chats'), findsOneWidget);
+      expect(find.text('Off'), findsOneWidget);
     });
 
     testWidgets('ProfileScreen displays Security & App Lock card and allows Lock App Now', (WidgetTester tester) async {
@@ -1311,7 +1332,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Security & App Lock'), findsOneWidget);
-      expect(find.text('On • Passcode after reopening or 5 min away'), findsOneWidget);
+      expect(find.text('On'), findsOneWidget);
 
       // Tap "Lock App Now"
       await tester.ensureVisible(find.text('Lock App Now'));
@@ -1619,7 +1640,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.textContaining('Lockout Active:'), findsOneWidget);
+      expect(find.textContaining('Try again in'), findsOneWidget);
     });
 
     testWidgets('AuthScreen displays Reset with Recovery Key button', (tester) async {
@@ -1630,7 +1651,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Forgot Password? Reset with Recovery Key'), findsOneWidget);
+      expect(find.text('Forgot password'), findsOneWidget);
     });
 
     testWidgets('ProfileScreen displays Account Recovery Key and Security Audit Log options', (tester) async {
@@ -2929,9 +2950,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Privacy & Presence (Phase 13)'), findsOneWidget);
-      expect(find.text('Share Online Status & Last Seen'), findsOneWidget);
-      expect(find.text('Share Typing Indicator'), findsOneWidget);
+      expect(find.text('Privacy'), findsOneWidget);
+      expect(find.text('Show online'), findsOneWidget);
+      expect(find.text('Show typing'), findsOneWidget);
     });
   });
 
@@ -3118,10 +3139,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Notifications & Privacy (Phase 14)'), findsOneWidget);
-      expect(find.text('Push Notifications'), findsOneWidget);
-      expect(find.text('Discreet Mode'), findsOneWidget);
-      expect(find.text('Sound & Haptics'), findsOneWidget);
+      expect(find.text('Alerts'), findsOneWidget);
+      expect(find.text('Notifications'), findsOneWidget);
+      expect(find.text('Hide previews'), findsOneWidget);
+      expect(find.text('Sound'), findsOneWidget);
       expect(find.text('Test Private Notification'), findsOneWidget);
 
       // Scroll into view and tap test button
@@ -4394,10 +4415,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('❤️ LOVE CONNECTION (0/1)'), findsOneWidget);
-      expect(find.text('Connect your Love Partner (0/1)'), findsOneWidget);
+      expect(find.text('COUPLE'), findsOneWidget);
+      expect(find.text('Connect your partner'), findsOneWidget);
       expect(find.text('Connect'), findsOneWidget);
-      expect(find.text('No individual chats yet'), findsOneWidget);
+      expect(find.text('No chats yet'), findsOneWidget);
     });
 
     testWidgets('InboxScreen displays pinned love connection conversation when connected', (WidgetTester tester) async {
@@ -4460,7 +4481,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('❤️ LOVE CONNECTION'), findsOneWidget);
+      expect(find.text('COUPLE'), findsOneWidget);
       expect(find.text('Sweetheart'), findsOneWidget);
       expect(find.text('CONVERSATIONS (1)'), findsOneWidget);
       expect(find.text('Bob'), findsOneWidget);
@@ -4933,7 +4954,7 @@ void main() {
       await tester.tap(find.text('Claim & Import'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Please enter a valid 6-digit Love Code.'), findsOneWidget);
+      expect(find.text('Enter the 6-digit code'), findsOneWidget);
     });
 
     testWidgets('ClaimLoveCodeDialog claims and shows success confirmation', (tester) async {
@@ -5417,13 +5438,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Shared Memories ❤️'), findsOneWidget);
+      expect(find.text('Memories'), findsOneWidget);
       expect(find.text('with @twilight'), findsOneWidget);
       expect(find.text('All'), findsOneWidget);
-      expect(find.text('Photos 📸'), findsOneWidget);
-      expect(find.text('Audio 🎙️'), findsOneWidget);
-      expect(find.text('Videos 🎥'), findsOneWidget);
-      expect(find.text('No Shared Memories Yet'), findsOneWidget);
+      expect(find.text('Photos'), findsOneWidget);
+      expect(find.text('Audio'), findsOneWidget);
+      expect(find.text('Videos'), findsOneWidget);
+      expect(find.text('No memories yet'), findsOneWidget);
 
       await db.close();
     });
@@ -5453,11 +5474,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Couple Space ❤️'), findsOneWidget);
+      expect(find.text('Couple space'), findsOneWidget);
       expect(find.text('@alex & @twilight'), findsOneWidget);
       expect(find.text('TOGETHER SINCE'), findsOneWidget);
-      expect(find.text('Shared Memories'), findsOneWidget);
-      expect(find.text('Love Letters'), findsOneWidget);
+      expect(find.text('Memories'), findsOneWidget);
+      expect(find.text('Letters'), findsOneWidget);
       expect(find.text('RELATIONSHIP MILESTONES'), findsOneWidget);
       expect(find.text('First Spark'), findsOneWidget);
 
@@ -5480,18 +5501,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Love Letters 💌'), findsOneWidget);
+      expect(find.text('Love letters'), findsOneWidget);
       expect(find.text('Write Letter'), findsOneWidget);
-      expect(find.text('No Love Letters Yet'), findsOneWidget);
+      expect(find.text('No letters yet'), findsOneWidget);
 
       // Tap write letter button
       await tester.tap(find.text('Write Letter'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Write Love Letter 💌'), findsOneWidget);
+      expect(find.text('Write a letter'), findsOneWidget);
       expect(find.text('Letter Title...'), findsOneWidget);
       expect(find.text('Pour your heart out...'), findsOneWidget);
-      expect(find.text('Seal & Send 💌'), findsOneWidget);
+      expect(find.text('Send'), findsOneWidget);
 
       await db.close();
     });

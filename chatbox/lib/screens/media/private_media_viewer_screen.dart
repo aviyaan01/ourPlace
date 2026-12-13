@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/models/media_attachment.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:chatbox/services/media_storage_service.dart';
@@ -378,7 +379,7 @@ class _PrivateMediaViewerScreenState extends State<PrivateMediaViewerScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.graphic_eq_rounded, color: Colors.pinkAccent, size: 48),
+          const Icon(Icons.graphic_eq_rounded, color: AppTheme.rose, size: 48),
           const SizedBox(height: 16),
           Text(
             att.fileName,
@@ -402,7 +403,7 @@ class _PrivateMediaViewerScreenState extends State<PrivateMediaViewerScreen> {
                 width: 4,
                 height: heights[index % heights.length].toDouble(),
                 decoration: BoxDecoration(
-                  color: isPassed ? Colors.pinkAccent : const Color(0xFF4A4A4A),
+                  color: isPassed ? AppTheme.rose : const Color(0xFF4A4A4A),
                   borderRadius: BorderRadius.circular(4),
                 ),
               );

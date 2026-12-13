@@ -139,7 +139,7 @@ class _PasscodeSetupScreenState extends State<PasscodeSetupScreen> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Unlock Nest securely using fingerprint or face authentication.',
+                  'Use fingerprint or face',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: AppTheme.textSecondary,
@@ -198,7 +198,7 @@ class _PasscodeSetupScreenState extends State<PasscodeSetupScreen> {
         : 'Confirm Passcode';
 
     final subtitle = _step == 1
-        ? 'Enter a 4-digit code to protect the app on this device'
+        ? 'Choose a 4-digit passcode'
         : 'Re-enter your 4-digit passcode';
 
     final currentLength = _step == 1 ? _firstCode.length : _confirmCode.length;

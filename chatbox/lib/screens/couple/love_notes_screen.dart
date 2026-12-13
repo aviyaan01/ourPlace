@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/widgets/empty_state.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:chatbox/models/love_note.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
@@ -91,7 +93,7 @@ class _LoveNotesScreenState extends State<LoveNotesScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: const Text(
-          'Love Letters 💌',
+          'Love letters',
           style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
         ),
       ),
@@ -120,37 +122,7 @@ class _LoveNotesScreenState extends State<LoveNotesScreen> {
   }
 
   Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 80,
-              height: 80,
-              decoration: BoxDecoration(
-                color: const Color(0xFF282828),
-                shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF383838), width: 1.5),
-              ),
-              child: const Icon(Icons.mail_outline_rounded, color: Color(0xFFFF80AB), size: 36),
-            ),
-            const SizedBox(height: 18),
-            const Text(
-              'No Love Letters Yet',
-              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Write sealed heartfelt notes or "Open When..." letters for your partner to cherish forever.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white54, fontSize: 13, height: 1.4),
-            ),
-          ],
-        ),
-      ),
-    );
+    return const EmptyState(icon: Icons.mail_outline_rounded, title: 'No letters yet');
   }
 
   Widget _buildNoteCard(LoveNote note) {
@@ -166,7 +138,7 @@ class _LoveNotesScreenState extends State<LoveNotesScreen> {
           color: const Color(0xFF242424),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: isSealed ? const Color(0xFFFF80AB).withValues(alpha: 0.5) : const Color(0xFF383838),
+            color: isSealed ? AppTheme.rose.withValues(alpha: 0.5) : const Color(0xFF383838),
             width: isSealed ? 1.2 : 0.8,
           ),
         ),
@@ -200,7 +172,7 @@ class _LoveNotesScreenState extends State<LoveNotesScreen> {
                       ),
                       child: Text(
                         note.tag!,
-                        style: const TextStyle(color: Color(0xFFFF80AB), fontSize: 10, fontWeight: FontWeight.bold),
+                        style: const TextStyle(color: AppTheme.rose, fontSize: 10, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],
@@ -222,11 +194,11 @@ class _LoveNotesScreenState extends State<LoveNotesScreen> {
                 decoration: BoxDecoration(
                   color: const Color(0xFF2E2428),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFFF80AB), width: 0.8),
+                  border: Border.all(color: AppTheme.rose, width: 0.8),
                 ),
                 child: const Text(
                   'SEALED',
-                  style: TextStyle(color: Color(0xFFFF80AB), fontSize: 10, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: AppTheme.rose, fontSize: 10, fontWeight: FontWeight.bold),
                 ),
               )
             else
@@ -352,7 +324,7 @@ class _ComposeNoteDialogState extends State<_ComposeNoteDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Write Love Letter 💌',
+                'Write a letter',
                 style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 14),
@@ -417,7 +389,7 @@ class _ComposeNoteDialogState extends State<_ComposeNoteDialog> {
                       backgroundColor: const Color(0xFFFF4081),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    child: const Text('Seal & Send 💌', style: TextStyle(color: Colors.white)),
+                    child: const Text('Send', style: TextStyle(color: Colors.white)),
                   ),
                 ],
               ),

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/widgets/empty_state.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/screens/media/private_media_viewer_screen.dart';
@@ -25,7 +27,7 @@ class _SharedMemoriesScreenState extends State<SharedMemoriesScreen> {
   List<ChatMessage> _allMemories = [];
   bool _isLoading = true;
 
-  static const List<String> _filters = ['All', 'Photos 📸', 'Audio 🎙️', 'Videos 🎥'];
+  static const List<String> _filters = ['All', 'Photos', 'Audio', 'Videos'];
 
   @override
   void initState() {
@@ -93,7 +95,7 @@ class _SharedMemoriesScreenState extends State<SharedMemoriesScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Shared Memories ❤️',
+              'Memories',
               style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
             ),
             Text(
@@ -173,37 +175,7 @@ class _SharedMemoriesScreenState extends State<SharedMemoriesScreen> {
   }
 
   Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 80,
-              height: 80,
-              decoration: BoxDecoration(
-                color: const Color(0xFF282828),
-                shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF383838), width: 1.5),
-              ),
-              child: const Icon(Icons.favorite_outline, color: Color(0xFFFF80AB), size: 36),
-            ),
-            const SizedBox(height: 18),
-            const Text(
-              'No Shared Memories Yet',
-              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Photos, voice notes, and videos shared between you and your Love Connection will automatically appear here.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white54, fontSize: 13, height: 1.4),
-            ),
-          ],
-        ),
-      ),
-    );
+    return const EmptyState(icon: Icons.favorite_outline, title: 'No memories yet');
   }
 
   Widget _buildGalleryGrid() {
@@ -242,7 +214,7 @@ class _SharedMemoriesScreenState extends State<SharedMemoriesScreen> {
                         ? const Color(0xFF00E676)
                         : item.type == MessageType.audio
                             ? const Color(0xFF29B6F6)
-                            : const Color(0xFFFF80AB),
+                            : AppTheme.rose,
                     size: 32,
                   ),
                 ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/models/media_attachment.dart';
 
 /// Bottom message input bar supporting text, media attachments, and voice notes (Phase 15 — Media Messaging)
@@ -63,7 +64,7 @@ class ChatInputField extends StatelessWidget {
                           : pendingAttachment!.isAudio
                               ? Icons.mic_rounded
                               : Icons.movie_rounded,
-                      color: Colors.pinkAccent,
+                      color: AppTheme.rose,
                       size: 20,
                     ),
                     const SizedBox(width: 10),
@@ -118,7 +119,7 @@ class ChatInputField extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFF2E2428),
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.4)),
+        border: Border.all(color: AppTheme.rose.withValues(alpha: 0.4)),
       ),
       child: Row(
         children: [
@@ -168,7 +169,7 @@ class ChatInputField extends StatelessWidget {
                 width: 40,
                 height: 40,
                 decoration: const BoxDecoration(
-                  color: Colors.pinkAccent,
+                  color: AppTheme.rose,
                   shape: BoxShape.circle,
                 ),
                 child: const Center(

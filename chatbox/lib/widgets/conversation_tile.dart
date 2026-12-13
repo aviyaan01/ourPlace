@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/models/conversation.dart';
 import 'package:chatbox/models/message.dart';
 
@@ -61,7 +62,7 @@ class ConversationTile extends StatelessWidget {
               color: isLove ? const Color(0xFF2E2428) : const Color(0xFF383838),
               borderRadius: BorderRadius.circular(20),
               border: isLove
-                  ? Border.all(color: const Color(0xFFFF6B81).withValues(alpha: 0.35), width: 1.2)
+                  ? Border.all(color: AppTheme.rose.withValues(alpha: 0.35), width: 1.2)
                   : Border.all(color: const Color(0xFF444444), width: 0.8),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 14.0),
@@ -72,7 +73,7 @@ class ConversationTile extends StatelessWidget {
                   children: [
                     CircleAvatar(
                       radius: 22,
-                      backgroundColor: isLove ? const Color(0xFFFF6B81) : Colors.white,
+                      backgroundColor: isLove ? AppTheme.rose : Colors.white,
                       child: Text(
                         initial,
                         style: TextStyle(
@@ -94,7 +95,7 @@ class ConversationTile extends StatelessWidget {
                           ),
                           child: const Icon(
                             Icons.favorite,
-                            color: Color(0xFFFF6B81),
+                            color: AppTheme.rose,
                             size: 13,
                           ),
                         ),
@@ -114,7 +115,7 @@ class ConversationTile extends StatelessWidget {
                           if (isLove) ...[
                             const Icon(
                               Icons.favorite,
-                              color: Color(0xFFFF6B81),
+                              color: AppTheme.rose,
                               size: 14,
                             ),
                             const SizedBox(width: 4),
@@ -136,7 +137,7 @@ class ConversationTile extends StatelessWidget {
                               conversation.formattedTimestamp,
                               style: TextStyle(
                                 color: conversation.hasUnread
-                                    ? (isLove ? const Color(0xFFFF6B81) : Colors.white)
+                                    ? (isLove ? AppTheme.rose : Colors.white)
                                     : Colors.white54,
                                 fontSize: 12,
                                 fontWeight: conversation.hasUnread
@@ -174,7 +175,7 @@ class ConversationTile extends StatelessWidget {
                               ),
                               decoration: BoxDecoration(
                                 color: isLove
-                                    ? const Color(0xFFFF6B81)
+                                    ? AppTheme.rose
                                     : Colors.white,
                                 borderRadius: BorderRadius.circular(10),
                               ),

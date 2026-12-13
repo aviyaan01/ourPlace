@@ -169,7 +169,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
       final errorMsg = isNowLockedOut
           ? 'Device temporarily locked for 60s'
           : (remaining <= 2 && remaining > 0)
-              ? 'Incorrect passcode ($remaining attempts left)'
+              ? 'Wrong passcode ($remaining left)'
               : 'Incorrect passcode';
 
       setState(() {
@@ -267,7 +267,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
                       Text(
                         isVerifyOnly
                             ? 'Enter current passcode to continue'
-                            : 'Enter your 4-digit passcode to unlock',
+                            : 'Enter passcode',
                         style: const TextStyle(
                           color: AppTheme.textSecondary,
                           fontSize: 13.5,
@@ -302,7 +302,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
                               const Icon(Icons.timer_outlined, color: Color(0xFFFF5252), size: 18),
                               const SizedBox(width: 8),
                               Text(
-                                'Lockout Active: ${widget.appLockService.remainingLockoutSeconds()}s remaining',
+                                'Try again in ${widget.appLockService.remainingLockoutSeconds()}s',
                                 style: const TextStyle(
                                   color: Color(0xFFFF5252),
                                   fontSize: 13,
@@ -346,7 +346,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
                         TextButton(
                           onPressed: widget.onSignOutRequested,
                           child: const Text(
-                            'Forgot Passcode? Sign in with Account Password',
+                            'Use password',
                             style: TextStyle(
                               color: Colors.white54,
                               fontSize: 12.0,

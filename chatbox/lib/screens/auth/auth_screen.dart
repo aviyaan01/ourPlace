@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:chatbox/core/constants/app_constants.dart';
 import 'package:chatbox/core/errors/app_exception.dart';
-import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/core/utils/hash_utils.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
 
@@ -192,17 +191,6 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Center(
-                  child: Text(
-                    AppConstants.appTagline,
-                    style: const TextStyle(
-                      color: AppTheme.textSecondary,
-                      fontSize: 13,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ),
                 const SizedBox(height: 32),
 
                 /// Tab Bar Container
@@ -274,17 +262,6 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                   ),
                 ),
 
-                /// Privacy Footer Note
-                const SizedBox(height: 16),
-                const Center(
-                  child: Text(
-                    '🔒 No email • No phone number • Anonymous & Private',
-                    style: TextStyle(
-                      color: Colors.white38,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
@@ -308,7 +285,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         _buildTextField(
           controller: _loginPasswordController,
           label: 'Password',
-          hint: 'Enter your password',
+          hint: '',
           obscureText: _obscureLoginPassword,
           icon: Icons.lock_outline,
           suffixIcon: IconButton(
@@ -334,7 +311,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           child: TextButton(
             onPressed: _showPasswordResetDialog,
             child: const Text(
-              'Forgot Password? Reset with Recovery Key',
+              'Forgot password',
               style: TextStyle(
                 color: Colors.white70,
                 fontSize: 12.5,
@@ -383,7 +360,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Reset with Recovery Key',
+                          'Reset password',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 18,
@@ -395,11 +372,6 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                           onPressed: () => Navigator.of(context).pop(),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Enter your username and 12-word offline recovery phrase to set a new account password.',
-                      style: TextStyle(color: Colors.white54, fontSize: 12.5),
                     ),
                     const SizedBox(height: 16),
                     if (resetError != null) ...[
@@ -437,9 +409,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                         decoration: const InputDecoration(
                           border: InputBorder.none,
                           icon: Icon(Icons.key_outlined, color: Colors.white70, size: 20),
-                          labelText: '12-Word Recovery Key',
+                          labelText: 'Recovery key',
                           labelStyle: TextStyle(color: Colors.white54, fontSize: 13),
-                          hintText: 'word1 word2 word3 ... word12',
+                          hintText: '12 words',
                           hintStyle: TextStyle(color: Colors.white30, fontSize: 13),
                         ),
                       ),
@@ -447,16 +419,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                     const SizedBox(height: 12),
                     _buildTextField(
                       controller: newPasswordController,
-                      label: 'New Password',
-                      hint: 'Min 6 characters',
+                      label: 'New password',
+                      hint: '6+ characters',
                       obscureText: true,
                       icon: Icons.lock_outline,
                     ),
                     const SizedBox(height: 12),
                     _buildTextField(
                       controller: confirmPasswordController,
-                      label: 'Confirm New Password',
-                      hint: 'Repeat password',
+                      label: 'Confirm password',
+                      hint: '',
                       obscureText: true,
                       icon: Icons.lock_reset,
                     ),
@@ -474,13 +446,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
                                 if (user.isEmpty || phrase.isEmpty || newPass.isEmpty) {
                                   setModalState(() {
-                                    resetError = 'All fields are required';
+                                    resetError = 'Fill in every field';
                                   });
                                   return;
                                 }
                                 if (newPass != confirmPass) {
                                   setModalState(() {
-                                    resetError = 'New passwords do not match';
+                                    resetError = 'Passwords don\'t match';
                                   });
                                   return;
                                 }
@@ -501,7 +473,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                                     Navigator.of(context).pop();
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
-                                        content: Text('Password reset successfully! Please sign in.'),
+                                        content: Text('Password changed. Sign in.'),
                                         backgroundColor: Color(0xFF2E2E2E),
                                       ),
                                     );
@@ -513,7 +485,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                                   });
                                 } catch (e) {
                                   setModalState(() {
-                                    resetError = 'Failed to reset password. Check recovery phrase.';
+                                    resetError = 'Couldn\'t reset. Check your recovery key.';
                                     isResetting = false;
                                   });
                                 }
@@ -532,7 +504,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                               )
                             : const Text(
-                                'Reset Password',
+                                'Reset',
                                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                               ),
                       ),
@@ -559,7 +531,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       children: [
         _buildTextField(
           controller: _registerUsernameController,
-          label: 'Choose Username',
+          label: 'Username',
           hint: 'e.g. alex',
           prefixText: '@',
           icon: Icons.alternate_email,
@@ -568,7 +540,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         _buildTextField(
           controller: _registerPasswordController,
           label: 'Password',
-          hint: 'Min 6 characters',
+          hint: '6+ characters',
           obscureText: _obscureRegisterPassword,
           icon: Icons.lock_outline,
           suffixIcon: IconButton(
@@ -587,8 +559,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         const SizedBox(height: 14),
         _buildTextField(
           controller: _registerConfirmPasswordController,
-          label: 'Confirm Password',
-          hint: 'Repeat password',
+          label: 'Confirm password',
+          hint: '',
           obscureText: _obscureRegisterConfirmPassword,
           icon: Icons.lock_reset,
           suffixIcon: IconButton(

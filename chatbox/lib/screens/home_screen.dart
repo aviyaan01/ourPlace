@@ -4,6 +4,7 @@ import 'package:chatbox/models/user.dart';
 import 'package:chatbox/repositories/auth_repository.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/repositories/conversation_repository.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:chatbox/screens/inbox/inbox_screen.dart';
 import 'package:chatbox/screens/profile/profile_screen.dart';
 
@@ -62,6 +63,22 @@ class _HomeScreenState extends State<HomeScreen> {
     repo.syncService.reconcile(currentUserId: activeUser);
   }
 
+  int _tab = 0;
+  bool _meVisited = false;
+
+  void _selectTab(int i, ConversationRepository? convRepo, User? user) {
+    if (i == _tab) return;
+    setState(() {
+      _tab = i;
+      if (i == 1) _meVisited = true;
+    });
+    if (i == 0) {
+      (convRepo ?? LocalConversationRepository()).refreshConversations(
+        currentUserId: user?.username ?? user?.id,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scope = AppScope.maybeOf(context);
@@ -70,15 +87,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final effectiveAuthRepo = widget.authRepository ?? scope?.authRepository ?? DefaultAuthRepository();
     final effectiveLockService = widget.appLockService ?? scope?.appLockService ?? DefaultAppLockService();
 
-    return InboxScreen(
-      currentUser: currentUser,
-      authRepository: effectiveAuthRepo,
-      chatRepository: effectiveChatRepo,
-      conversationRepository: widget.conversationRepository,
-      onOpenProfile: () {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => ProfileScreen(
+    return Scaffold(
+      backgroundColor: AppTheme.background,
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          InboxScreen(
+            currentUser: currentUser,
+            authRepository: effectiveAuthRepo,
+            chatRepository: effectiveChatRepo,
+            conversationRepository: widget.conversationRepository,
+            onOpenProfile: () =>
+                _selectTab(1, widget.conversationRepository, currentUser),
+          ),
+          if (_meVisited)
+            ProfileScreen(
+              embedded: true,
               currentUser: currentUser,
               authRepository: effectiveAuthRepo,
               appLockService: effectiveLockService,
@@ -88,16 +112,71 @@ class _HomeScreenState extends State<HomeScreen> {
               conversationSharingService:
                   effectiveChatRepo.conversationSharingService,
               chatRepository: effectiveChatRepo,
-            ),
-            settings: const RouteSettings(name: '/profile'),
+            )
+          else
+            const SizedBox.shrink(),
+        ],
+      ),
+      bottomNavigationBar: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: AppTheme.background,
+          border: Border(top: BorderSide(color: AppTheme.divider, width: 0.5)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Row(
+            children: [
+              _NavItem(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: 'Chats',
+                selected: _tab == 0,
+                onTap: () => _selectTab(0, widget.conversationRepository, currentUser),
+              ),
+              _NavItem(
+                icon: Icons.person_outline_rounded,
+                label: 'Me',
+                selected: _tab == 1,
+                onTap: () => _selectTab(1, widget.conversationRepository, currentUser),
+              ),
+            ],
           ),
-        ).then((_) {
-          final repo = widget.conversationRepository ?? LocalConversationRepository();
-          repo.refreshConversations(
-            currentUserId: currentUser?.username ?? currentUser?.id,
-          );
-        });
-      },
+        ),
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _NavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? Colors.white : Colors.white54;
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 56,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: color, size: 24),
+              const SizedBox(height: 2),
+              Text(label, style: TextStyle(color: color, fontSize: 11)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

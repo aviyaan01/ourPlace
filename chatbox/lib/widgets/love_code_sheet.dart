@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:chatbox/core/theme/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:chatbox/models/love_code_session.dart';
 import 'package:chatbox/services/conversation_sharing_service.dart';
@@ -148,7 +149,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.favorite_rounded, color: Colors.pinkAccent, size: 24),
+              const Icon(Icons.favorite_rounded, color: AppTheme.rose, size: 24),
               const SizedBox(width: 8),
               const Text(
                 'One-Time Love Code',
@@ -171,7 +172,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
           if (_isLoading) ...[
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 36),
-              child: CircularProgressIndicator(color: Colors.pinkAccent),
+              child: CircularProgressIndicator(color: AppTheme.rose),
             ),
           ] else if (_errorMessage != null) ...[
             Container(
@@ -245,7 +246,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'For security, Love Codes expire after 60 seconds.',
+                    'Expires in 60 seconds',
                     style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 12),
                   ),
                   const SizedBox(height: 16),
@@ -257,7 +258,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
                       style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.pinkAccent,
+                      backgroundColor: AppTheme.rose,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                     ),
                   ),
@@ -277,7 +278,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
                   decoration: BoxDecoration(
                     color: const Color(0xFF2C2C2C),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.pinkAccent.withValues(alpha: 0.6), width: 1.5),
+                    border: Border.all(color: AppTheme.rose.withValues(alpha: 0.6), width: 1.5),
                   ),
                   child: Text(
                     digit,
@@ -336,7 +337,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
                     minHeight: 6,
                     backgroundColor: const Color(0xFF333333),
                     valueColor: AlwaysStoppedAnimation<Color>(
-                      remaining < 15 ? Colors.redAccent : Colors.pinkAccent,
+                      remaining < 15 ? Colors.redAccent : AppTheme.rose,
                     ),
                   ),
                 ),
@@ -351,7 +352,7 @@ class _LoveCodeSheetState extends State<LoveCodeSheet> {
                           height: 8,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.pinkAccent,
+                            color: AppTheme.rose,
                           ),
                         ),
                         const SizedBox(width: 8),
