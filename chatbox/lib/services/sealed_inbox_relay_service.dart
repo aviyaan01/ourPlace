@@ -81,7 +81,12 @@ class SealedInboxRelayService implements RelayService {
     final now = DateTime.now().toUtc();
     if (envelope.isExpired(now)) return;
 
-    final recipient = await _directory.lookupProfile(envelope.recipientId);
+    var recipient = await _directory.lookupProfile(envelope.recipientId);
+    if (recipient == null ||
+        recipient.accountId.isEmpty ||
+        recipient.publicIdentityKey.isEmpty) {
+      recipient = await _directory.lookupProfile(envelope.recipientId, fresh: true);
+    }
     if (recipient == null ||
         recipient.accountId.isEmpty ||
         recipient.publicIdentityKey.isEmpty) {

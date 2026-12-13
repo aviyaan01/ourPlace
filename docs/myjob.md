@@ -62,6 +62,7 @@ On both test devices (Device A and Device B):
    *(Or via ADB: `adb uninstall com.ourplace.nest` / `adb uninstall com.example.chatbox`)*
 
 ### Step 2: Install Fresh Release APK
+> **Note (UI Development & Screenshots):** `MainActivity.kt` skips `FLAG_SECURE` in debuggable builds (`flutter run` / `--debug`) so you can take screenshots and screen recordings during UI development, while still enforcing `FLAG_SECURE` in `--release` builds (`Nest-release.apk`).
 The updated standalone release APK is located in the project root:
 ```
 Nest-release.apk

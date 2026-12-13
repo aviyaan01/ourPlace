@@ -11,6 +11,7 @@ import 'package:chatbox/database/local_database.dart';
 import 'package:chatbox/models/conversation.dart';
 import 'package:chatbox/models/message.dart';
 import 'package:chatbox/models/user.dart';
+import 'package:chatbox/models/user_account.dart';
 import 'package:chatbox/repositories/chat_repository.dart';
 import 'package:chatbox/repositories/conversation_repository.dart';
 import 'package:chatbox/services/auth_service.dart';
@@ -242,5 +243,32 @@ void main() {
 
     final restoredByFreshLookup = await LocalAuthService().getCurrentUser();
     expect(restoredByFreshLookup?.username, a.username);
+  });
+
+  test('Directory public key takes priority over stale local UserAccounts key', () async {
+    // Seed a stale local account row for @userb on phone A (e.g. @userb once
+    // logged in on A, then moved to phone B and rotated their directory key).
+    final localA = a.activate();
+    final staleAccount = UserAccount.create(
+      accountId: 'stale_uid_b',
+      username: b.username,
+      plaintextPassword: 'Password123!',
+      publicIdentityKey: 'STALE_LOCAL_KEY_DO_NOT_USE==',
+    );
+    await localA.saveAccount(staleAccount);
+
+    final msg = ChatMessage(
+      id: IdUtils.newId('msg'),
+      senderId: a.username,
+      recipientId: b.username,
+      text: 'Hello fresh directory key!',
+      timestamp: DateTime.now(),
+    );
+    await a.chat.sendMessage(msg);
+
+    // Phone B must decrypt cleanly using its real key (not the stale local one).
+    b.activate();
+    final received = await b.chat.syncPendingRelayMessages(b.username);
+    expect(received.map((m) => m.text), contains('Hello fresh directory key!'));
   });
 }

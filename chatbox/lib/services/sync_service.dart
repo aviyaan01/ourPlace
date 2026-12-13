@@ -147,23 +147,20 @@ class DefaultSyncService implements SyncService {
   }
 
   Future<String?> _resolveRecipientPublicKey(String username) async {
-    // 1. Own accounts registered on this device
-    final localAccount = await _database.getAccountByUsername(username);
-    if (localAccount?.publicIdentityKey != null &&
-        localAccount!.publicIdentityKey!.isNotEmpty) {
-      return localAccount.publicIdentityKey;
-    }
-
-    // 2. Global directory. Preferred over the Love Connection copy because only
-    //    the account owner can write it (enforced by RTDB rules), whereas the
-    //    Love Connection key arrived in an unauthenticated relay payload and may
-    //    be stale after the partner changes device.
+    // 1. Global directory first (authoritative owner-written key).
     try {
       final profile = await DefaultUserDirectoryService().lookupProfile(username);
       if (profile != null && profile.publicIdentityKey.isNotEmpty) {
         return profile.publicIdentityKey;
       }
     } catch (_) {}
+
+    // 2. Local accounts registered on this device (offline / test fallback)
+    final localAccount = await _database.getAccountByUsername(username);
+    if (localAccount?.publicIdentityKey != null &&
+        localAccount!.publicIdentityKey!.isNotEmpty) {
+      return localAccount.publicIdentityKey;
+    }
 
     // 3. Fallback: key captured during the Love Connection handshake
     try {

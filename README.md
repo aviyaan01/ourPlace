@@ -13,33 +13,35 @@ Click any document title or direct link below to navigate directly to that docum
 
 | Document | Description | Direct Clickable Link |
 | :--- | :--- | :--- |
-| **[📘 Master Project Documentation & Roadmap Tracker](./docts.md)** | Single source of truth: 19-phase roadmap, milestones, ADRs, schema history, and testing matrix | [Open `docts.md`](./docts.md) |
-| **[📐 System Architecture & Visual Technical Diagrams](./diagram.md)** | 15 Mermaid diagrams covering topology, state machines, E2EE, auto-lock, couple flows, and top notification popups | [Open `diagram.md`](./diagram.md) |
-| **[📋 User Setup Guide & Manual Action Items](./myjob.md)** | Manual steps: Firebase setup, silent wakeups, Android APK release builds, and multi-device testing | [Open `myjob.md`](./myjob.md) |
-| **[📜 Master Development Rules & Specifications Prompt](./Private%20Couple%20Chat%20App%20%E2%80%94%20Master%20Development%20Prompt.md)** | Core vision, development rules, privacy principles, and constraints | [Open `Master Prompt`](./Private%20Couple%20Chat%20App%20%E2%80%94%20Master%20Development%20Prompt.md) |
-| **[🔗 Documentation Quick Redirect](./docs.md)** | Fast pointer to the primary project documentation | [Open `docs.md`](./docs.md) |
-| **[🧪 Complete Automated Test Suite](./chatbox/test/widget_test.dart)** | 178 automated tests verifying crypto, storage, relay, sync, notifications, media, love connection, conversation sharing, couple features, and production security | [Open `widget_test.dart`](./chatbox/test/widget_test.dart) |
+| **[📘 Master Project Documentation & Roadmap Tracker](./docs/docts.md)** | Single source of truth: roadmap, milestones, ADRs, schema history, and testing matrix | [Open `docs/docts.md`](./docs/docts.md) |
+| **[📐 System Architecture & Visual Technical Diagrams](./docs/diagram.md)** | Mermaid diagrams covering topology, state machines, E2EE, auto-lock, couple flows, and notifications | [Open `docs/diagram.md`](./docs/diagram.md) |
+| **[🌐 Server & Networking Protocol](./docs/SERVER_AND_NETWORKING.md)** | Firebase RTDB schemas, E2EE protocol, and security rules | [Open `docs/SERVER_AND_NETWORKING.md`](./docs/SERVER_AND_NETWORKING.md) |
+| **[🔒 Metadata Minimization Spec](./docs/superpowers/specs/2026-12-09-metadata-minimization-design.md)** | Sealed-sender inbox & exact-lookup directory design specification | [Open `Design Spec`](./docs/superpowers/specs/2026-12-09-metadata-minimization-design.md) |
+| **[📋 User Setup Guide & Manual Action Items](./docs/myjob.md)** | Manual steps: Firebase setup, silent wakeups, Android APK release builds, and multi-device testing | [Open `docs/myjob.md`](./docs/myjob.md) |
+| **[📜 Master Development Rules & Specifications Prompt](./docs/Private%20Couple%20Chat%20App%20%E2%80%94%20Master%20Development%20Prompt.md)** | Core vision, development rules, privacy principles, and constraints | [Open `Master Prompt`](./docs/Private%20Couple%20Chat%20App%20%E2%80%94%20Master%20Development%20Prompt.md) |
+| **[🔗 Architecture & Scale Summary](./docs/docs.md)** | Concurrency, architecture, and verification metrics | [Open `docs/docs.md`](./docs/docs.md) |
+| **[🧪 Testing Inventory & Matrix](./docs/testing.md)** | Complete breakdown of automated tests and verification history | [Open `docs/testing.md`](./docs/testing.md) |
 
 ---
 
 ## 🗺️ Visual Architecture & Diagram Quick Links
 
-Jump directly to specific architectural diagrams inside [**`diagram.md`**](./diagram.md):
+Jump directly to specific architectural diagrams inside [**`docs/diagram.md`**](./docs/diagram.md):
 
-- [1. High-Level System Topology & Privacy Boundary](./diagram.md#1-high-level-system-topology--privacy-boundary)
-- [2. Three-Tier Credential Separation Model](./diagram.md#2-three-tier-credential-separation-model)
-- [3. App Launch & Authentication Gate State Machine](./diagram.md#3-app-launch--authentication-gate-state-machine)
-- [4. App Lifecycle & Background Auto-Lock Flow](./diagram.md#4-app-lifecycle--background-auto-lock-flow)
-- [5. Clean Architecture Layer Dependencies](./diagram.md#5-clean-architecture-layer-dependencies)
-- [6. End-to-End Encryption & Ephemeral Relay Protocol](./diagram.md#6-end-to-end-encryption--ephemeral-relay-protocol)
-- [7. Multi-User Navigation & Screen Hierarchy](./diagram.md#7-multi-user-navigation--screen-hierarchy)
-- [8. Love Connection & One-Time Love Code Sharing Flow](./diagram.md#8-love-connection--one-time-love-code-sharing-flow)
-- [9. Local Database Schema & Entity Relationships](./diagram.md#9-local-database-schema--entity-relationships)
-- [10. Security Enclave & Cryptographic Trust Boundaries](./diagram.md#10-security-enclave--cryptographic-trust-boundaries)
-- [11. Message State Lifecycle & Synchronization Flow](./diagram.md#11-message-state-lifecycle--synchronization-flow)
-- [12. Real-Time Typing Indicators & Ephemeral Presence Flow](./diagram.md#12-real-time-typing-indicators--ephemeral-presence-flow)
-- [13. Push Notification Silent Wake-up & Privacy Alerts Flow](./diagram.md#13-push-notification-silent-wake-up--privacy-alerts-flow)
-- [14. Couple-Specific Features & Ephemeral Micro-Interactions Flow](./diagram.md#14-couple-specific-features--ephemeral-micro-interactions-flow)
+- [1. High-Level System Topology & Privacy Boundary](./docs/diagram.md#1-high-level-system-topology--privacy-boundary)
+- [2. Three-Tier Credential Separation Model](./docs/diagram.md#2-three-tier-credential-separation-model)
+- [3. App Launch & Authentication Gate State Machine](./docs/diagram.md#3-app-launch--authentication-gate-state-machine)
+- [4. App Lifecycle & Background Auto-Lock Flow](./docs/diagram.md#4-app-lifecycle--background-auto-lock-flow)
+- [5. Clean Architecture Layer Dependencies](./docs/diagram.md#5-clean-architecture-layer-dependencies)
+- [6. End-to-End Encryption & Ephemeral Relay Protocol](./docs/diagram.md#6-end-to-end-encryption--ephemeral-relay-protocol)
+- [7. Multi-User Navigation & Screen Hierarchy](./docs/diagram.md#7-multi-user-navigation--screen-hierarchy)
+- [8. Love Connection & One-Time Love Code Sharing Flow](./docs/diagram.md#8-love-connection--one-time-love-code-sharing-flow)
+- [9. Local Database Schema & Entity Relationships](./docs/diagram.md#9-local-database-schema--entity-relationships)
+- [10. Security Enclave & Cryptographic Trust Boundaries](./docs/diagram.md#10-security-enclave--cryptographic-trust-boundaries)
+- [11. Message State Lifecycle & Synchronization Flow](./docs/diagram.md#11-message-state-lifecycle--synchronization-flow)
+- [12. Real-Time Typing Indicators & Ephemeral Presence Flow](./docs/diagram.md#12-real-time-typing-indicators--ephemeral-presence-flow)
+- [13. Push Notification Silent Wake-up & Privacy Alerts Flow](./docs/diagram.md#13-push-notification-silent-wake-up--privacy-alerts-flow)
+- [14. Couple-Specific Features & Ephemeral Micro-Interactions Flow](./docs/diagram.md#14-couple-specific-features--ephemeral-micro-interactions-flow)
 
 ---
 

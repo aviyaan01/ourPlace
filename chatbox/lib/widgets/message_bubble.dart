@@ -11,6 +11,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onMediaTap;
   final VoidCallback? onLongPress;
   final VoidCallback? onReactionTap;
+  final VoidCallback? onRetryTap;
 
   const MessageBubble({
     super.key,
@@ -20,6 +21,7 @@ class MessageBubble extends StatelessWidget {
     this.onMediaTap,
     this.onLongPress,
     this.onReactionTap,
+    this.onRetryTap,
   });
 
   bool get _effectiveIsSent => isSent ?? message.isSent;
@@ -59,6 +61,31 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
         ),
+
+        /// Failed delivery indicator with tap-to-retry
+        if (sent && message.status == MessageStatus.failed) ...[
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: GestureDetector(
+              onTap: onRetryTap,
+              child: const Padding(
+                padding: EdgeInsets.only(right: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.error_outline, color: Color(0xFFFF6B6B), size: 13),
+                    SizedBox(width: 4),
+                    Text(
+                      'Not sent · Tap to retry',
+                      style: TextStyle(color: Color(0xFFFF6B6B), fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
 
         /// Reaction badge pill docked below bubble (Phase 18)
         if (message.reactions != null && message.reactions!.isNotEmpty) ...[

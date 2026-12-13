@@ -269,27 +269,26 @@ class LocalChatRepository implements ChatRepository {
 
   /// Resolves the X25519 public identity key for a target recipient.
   /// Priority:
-  /// 1. Local user account (for multi-account simulation/test)
-  /// 2. Active Love Connection partner public key
-  /// 3. Global Firebase User Directory lookup
+  /// 1. Global Firebase User Directory lookup (authoritative owner-written key)
+  /// 2. Local user account (for offline / multi-account test fallback)
+  /// 3. Active Love Connection partner public key
   Future<String?> resolveRecipientPublicKey(String recipientUsername) async {
-    // 1. Own accounts registered on this device
-    final localAccount = await _database.getAccountByUsername(recipientUsername);
-    if (localAccount?.publicIdentityKey != null &&
-        localAccount!.publicIdentityKey!.isNotEmpty) {
-      return localAccount.publicIdentityKey;
-    }
-
-    // 2. Global directory. Preferred over the Love Connection copy because only
-    //    the account owner can write it (enforced by RTDB rules), whereas the
-    //    Love Connection key arrived in an unauthenticated relay payload and may
-    //    be stale after the partner changes device.
+    // 1. Global directory: authoritative because only the account owner can
+    //    write it (enforced by RTDB rules). Checking this first prevents stale
+    //    keys left in local SQLite if the partner logged in on a new device.
     try {
       final profile = await DefaultUserDirectoryService().lookupProfile(recipientUsername);
       if (profile != null && profile.publicIdentityKey.isNotEmpty) {
         return profile.publicIdentityKey;
       }
     } catch (_) {}
+
+    // 2. Local accounts registered on this device (offline / hermetic test fallback)
+    final localAccount = await _database.getAccountByUsername(recipientUsername);
+    if (localAccount?.publicIdentityKey != null &&
+        localAccount!.publicIdentityKey!.isNotEmpty) {
+      return localAccount.publicIdentityKey;
+    }
 
     // 3. Fallback: key captured during the Love Connection handshake
     try {

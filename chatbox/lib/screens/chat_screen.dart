@@ -336,6 +336,40 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     } catch (e) {
       debugPrint('SEND: chat_screen caught send error: $e');
+      if (!mounted) return;
+      setState(() {
+        final idx = _messages.indexWhere((m) => m.id == newMessage.id);
+        if (idx != -1) {
+          _messages[idx] = _messages[idx].copyWithStatus(MessageStatus.failed);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message not sent: $e'),
+          backgroundColor: const Color(0xFF383838),
+          action: SnackBarAction(
+            label: 'Retry',
+            textColor: Colors.white,
+            onPressed: () => _retryMessage(newMessage),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _retryMessage(ChatMessage message) async {
+    final ok = await _chatRepository.retryMessage(
+      message.id,
+      currentUserId: _currentUserId,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Still could not send. Check your connection and try again.'),
+          backgroundColor: Color(0xFF383838),
+        ),
+      );
     }
   }
 
@@ -667,6 +701,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         currentUserId: _currentUserId,
                         onMediaTap: _openMediaViewer,
                         onMessageReaction: _handleMessageReaction,
+                        onRetryMessage: _retryMessage,
                       ),
                     ),
             ),
@@ -744,6 +779,7 @@ class _ChatMessageArea extends StatelessWidget {
   final String currentUserId;
   final Function(ChatMessage)? onMediaTap;
   final Function(ChatMessage)? onMessageReaction;
+  final Function(ChatMessage)? onRetryMessage;
 
   const _ChatMessageArea({
     required this.messages,
@@ -751,6 +787,7 @@ class _ChatMessageArea extends StatelessWidget {
     this.currentUserId = AppConstants.currentUserId,
     this.onMediaTap,
     this.onMessageReaction,
+    this.onRetryMessage,
   });
 
   bool _isSameDay(DateTime a, DateTime b) {
@@ -803,6 +840,9 @@ class _ChatMessageArea extends StatelessWidget {
                 onMediaTap: onMediaTap != null ? () => onMediaTap!(message) : null,
                 onLongPress: onMessageReaction != null ? () => onMessageReaction!(message) : null,
                 onReactionTap: onMessageReaction != null ? () => onMessageReaction!(message) : null,
+                onRetryTap: message.status == MessageStatus.failed && onRetryMessage != null
+                    ? () => onRetryMessage!(message)
+                    : null,
               ),
             ),
           ],

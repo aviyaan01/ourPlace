@@ -1267,7 +1267,7 @@ Phase 18 brings the master 18-phase roadmap of `Nest` to completion, delivering 
 ## 9. Immediate Action Items & Next Milestone
 
 ### Phase 19: Production Readiness, Cloud Transport & Store Compliance (COMPLETED ✅ — 2026-09-24)
-- **Cryptographic & Device Hardening:** Enforced fail-closed E2EE throwing `SecurityException` on missing public keys; persisted device sessions securely in KeyStore; configured `FLAG_SECURE` to block OS screenshots; and disabled ADB/cloud backups.
+- **Cryptographic & Device Hardening:** Enforced fail-closed E2EE throwing `SecurityException` on missing public keys; persisted device sessions securely in KeyStore; configured `FLAG_SECURE` in [MainActivity.kt](file:///e:/ourPlace/chatbox/android/app/src/main/kotlin/com/ourplace/nest/MainActivity.kt) for release builds (while skipping `FLAG_SECURE` when `ApplicationInfo.FLAG_DEBUGGABLE` is set so debug UI development can take screenshots/screen recordings); and disabled ADB/cloud backups.
 - **Store Compliance & Packaging:** Re-packaged Android app ID to `com.ourplace.nest`, applied Google Services Gradle plugin 4.4.2, created `key.properties.example`, and added all required iOS camera/mic/biometric usage descriptions.
 - **Live Cloud Transport & Directory:** Added live `FirebaseRelayService` with 24h TTL, `FirebaseMediaRelayService` with delivery ACK purge, `UserDirectoryService` for partner lookups, and strict authenticated `firebase_security_rules.json`.
 - **Background Push Notifications:** Wired `FirebaseMessaging` silent wakeup handler and Discreet Mode local alerts.
